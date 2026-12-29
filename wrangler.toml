@@ -1,0 +1,9 @@
+name = "web-editor"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "web-editor-db"
+database_id = "00000000-0000-0000-0000-000000000000" # Replace after running: wrangler d1 create web-editor-db
+migrations_dir = "migrations"

@@ -1,0 +1,20 @@
+# Auth
+SESSION_SECRET=replace-with-at-least-32-random-hex-chars
+GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
+BOOTSTRAP_ADMIN_EMAIL=you@yourdomain.com
+
+# GitHub App (Recommended) OR Personal Access Token fallback
+GITHUB_APP_ID=
+GITHUB_APP_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+GITHUB_PAT=
+
+# LLM Stream Pipe (Path 3A: Fireworks.ai, Vercel AI Gateway, OpenRouter, etc.)
+LLM_BASE_URL=https://api.fireworks.ai/inference/v1
+LLM_API_KEY=fw_your_api_key_here
+LLM_DEFAULT_MODEL=accounts/fireworks/models/deepseek-v3
+LLM_ALLOWED_MODELS=accounts/fireworks/models/deepseek-v3,accounts/fireworks/models/qwen3-coder-480b-a35b-instruct
+
+# Local Development Only (ignored on Cloudflare Pages)
+DEV_BYPASS_AUTH=true
+DEV_LOCAL_SITE_PATH=../escola-portguesa
+DEV_LOCAL_SITE_PREVIEW_URL=http://localhost:4321
