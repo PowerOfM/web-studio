@@ -286,11 +286,6 @@ export function VisualCanvas({
                 : "Connecting to page preview..."
             }
           />
-          <span className="muted small">
-            {interactionMode === "edit"
-              ? "Click any text or image on the page to edit inline:"
-              : "Browse mode:"}
-          </span>
           <code>
             {normalizedOrigin
               ? `${normalizedOrigin}${normalizePagePath(currentPagePath)}`

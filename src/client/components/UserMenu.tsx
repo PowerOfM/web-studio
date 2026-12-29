@@ -1,14 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Globe, LogOut, Shield, User } from "iconoir-react";
+import { useLocation } from "wouter";
 import type { UserRecord } from "../../shared/types";
-
-interface Props {
-  user: UserRecord;
-  currentView?: "sites" | "admin" | "editor";
-  onOpenSites?: () => void;
-  onOpenAdmin?: () => void;
-  onLogout: () => void;
-}
+import { useAppStore } from "../store/appStore";
 
 function getUserInitials(user: UserRecord): string {
   const source = (user.name || user.email || "").trim();
@@ -20,20 +14,16 @@ function getUserInitials(user: UserRecord): string {
   return source.slice(0, 2).toUpperCase();
 }
 
-export function UserMenu({
-  user,
-  currentView = "sites",
-  onOpenSites,
-  onOpenAdmin,
-  onLogout,
-}: Props) {
+export function UserMenu() {
+  const { user, logout } = useAppStore();
+  const [location, setLocation] = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setAvatarError(false);
-  }, [user.avatarUrl]);
+  }, [user?.avatarUrl]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -57,6 +47,15 @@ export function UserMenu({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [menuOpen]);
+
+  if (!user) return null;
+
+  const currentView: "sites" | "admin" | "editor" =
+    location === "/admin"
+      ? "admin"
+      : location.startsWith("/editor/")
+        ? "editor"
+        : "sites";
 
   const displayName = user.name?.trim() || user.email;
   const roleLabel = user.isAdmin ? "Admin" : "Editor";
@@ -102,34 +101,21 @@ export function UserMenu({
           <div className="user-menu-divider" />
 
           <div className="user-menu-items">
-            {onOpenSites ? (
-              <button
-                type="button"
-                className={`user-menu-item${currentView === "sites" ? " user-menu-item-active" : ""}`}
-                role="menuitem"
-                aria-current={currentView === "sites" ? "page" : undefined}
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenSites();
-                }}
-              >
-                <Globe width={16} height={16} />
-                <span>Site Selector</span>
-              </button>
-            ) : (
-              <a
-                href="#/"
-                className={`user-menu-item${currentView === "sites" ? " user-menu-item-active" : ""}`}
-                role="menuitem"
-                aria-current={currentView === "sites" ? "page" : undefined}
-                onClick={() => setMenuOpen(false)}
-              >
-                <Globe width={16} height={16} />
-                <span>Site Selector</span>
-              </a>
-            )}
+            <button
+              type="button"
+              className={`user-menu-item${currentView === "sites" ? " user-menu-item-active" : ""}`}
+              role="menuitem"
+              aria-current={currentView === "sites" ? "page" : undefined}
+              onClick={() => {
+                setMenuOpen(false);
+                setLocation("/");
+              }}
+            >
+              <Globe width={16} height={16} />
+              <span>Site Selector</span>
+            </button>
 
-            {user.isAdmin && onOpenAdmin && (
+            {user.isAdmin && (
               <button
                 type="button"
                 className={`user-menu-item${currentView === "admin" ? " user-menu-item-active" : ""}`}
@@ -137,7 +123,7 @@ export function UserMenu({
                 aria-current={currentView === "admin" ? "page" : undefined}
                 onClick={() => {
                   setMenuOpen(false);
-                  onOpenAdmin();
+                  setLocation("/admin");
                 }}
               >
                 <Shield width={16} height={16} />
@@ -155,7 +141,7 @@ export function UserMenu({
               role="menuitem"
               onClick={() => {
                 setMenuOpen(false);
-                onLogout();
+                logout();
               }}
             >
               <LogOut width={16} height={16} />

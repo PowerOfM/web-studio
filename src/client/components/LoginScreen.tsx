@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { UserRecord } from "../../shared/types";
-import { api } from "../lib/api";
+import { useAppStore } from "../store/appStore";
 
 declare global {
   interface Window {
@@ -8,17 +7,9 @@ declare global {
   }
 }
 
-interface Props {
-  googleClientId: string;
-  devBypassEnabled: boolean;
-  onAuthenticated: (user: UserRecord) => void;
-}
-
-export function LoginScreen({
-  googleClientId,
-  devBypassEnabled,
-  onAuthenticated,
-}: Props) {
+export function LoginScreen() {
+  const { googleClientId, devBypassEnabled, loginWithGoogle, devLogin } =
+    useAppStore();
   const googleBtnRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -36,8 +27,7 @@ export function LoginScreen({
           setError("");
           setLoading(true);
           try {
-            const { user } = await api.loginWithGoogle(response.credential);
-            onAuthenticated(user);
+            await loginWithGoogle(response.credential);
           } catch (err: any) {
             setError(err?.message || "Google authentication failed");
           } finally {
@@ -60,15 +50,14 @@ export function LoginScreen({
       }, 250);
       return () => clearInterval(timer);
     }
-  }, [googleClientId, onAuthenticated]);
+  }, [googleClientId, loginWithGoogle]);
 
   async function handleDevLogin(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     setLoading(true);
     try {
-      const { user } = await api.devLogin(devEmail);
-      onAuthenticated(user);
+      await devLogin(devEmail);
     } catch (err: any) {
       setError(err?.message || "Dev sign-in failed");
     } finally {

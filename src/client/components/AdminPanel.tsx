@@ -1,17 +1,13 @@
 import { useEffect, useState } from "react";
+import { Plus, Xmark } from "iconoir-react";
 import type {
   SiteAccessRecord,
   SiteRecord,
   UserRecord,
 } from "../../shared/types";
 import { api } from "../lib/api";
-
-interface Props {
-  currentUser: UserRecord;
-  devBypassEnabled: boolean;
-  onBack: () => void;
-  onSitesChanged: () => void;
-}
+import { useAppStore } from "../store/appStore";
+import { UserMenu } from "./UserMenu";
 
 const EMPTY_SITE_FORM = {
   id: "",
@@ -28,12 +24,15 @@ const EMPTY_SITE_FORM = {
   localPath: "",
 };
 
-export function AdminPanel({
-  currentUser,
-  devBypassEnabled,
-  onBack,
-  onSitesChanged,
-}: Props) {
+const EMPTY_USER_FORM = {
+  id: "",
+  email: "",
+  name: "",
+  isAdmin: false,
+};
+
+export function AdminPanel() {
+  const { user: currentUser, devBypassEnabled, refreshSites } = useAppStore();
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [sites, setSites] = useState<SiteRecord[]>([]);
   const [siteAccess, setSiteAccess] = useState<SiteAccessRecord[]>([]);
@@ -41,13 +40,16 @@ export function AdminPanel({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Site form
+  // Conditional right-hand detail panels (null = closed)
+  const [sitePanelMode, setSitePanelMode] = useState<null | "create" | "edit">(
+    null
+  );
   const [siteForm, setSiteForm] = useState(EMPTY_SITE_FORM);
 
-  // User form
-  const [newUserEmail, setNewUserEmail] = useState("");
-  const [newUserName, setNewUserName] = useState("");
-  const [newUserIsAdmin, setNewUserIsAdmin] = useState(false);
+  const [userPanelMode, setUserPanelMode] = useState<null | "create" | "edit">(
+    null
+  );
+  const [userForm, setUserForm] = useState(EMPTY_USER_FORM);
 
   async function reload() {
     setError("");
@@ -65,6 +67,57 @@ export function AdminPanel({
     reload();
   }, []);
 
+  function switchTab(nextTab: "sites" | "users") {
+    setTab(nextTab);
+    setSitePanelMode(null);
+    setUserPanelMode(null);
+    setError("");
+    setNotice("");
+  }
+
+  function openCreateSite() {
+    setError("");
+    setNotice("");
+    setSiteForm(EMPTY_SITE_FORM);
+    setSitePanelMode("create");
+  }
+
+  function openEditSite(site: SiteRecord) {
+    setError("");
+    setNotice("");
+    setSiteForm({ ...site });
+    setSitePanelMode("edit");
+  }
+
+  function closeSitePanel() {
+    setSitePanelMode(null);
+    setSiteForm(EMPTY_SITE_FORM);
+  }
+
+  function openCreateUser() {
+    setError("");
+    setNotice("");
+    setUserForm(EMPTY_USER_FORM);
+    setUserPanelMode("create");
+  }
+
+  function openEditUser(u: UserRecord) {
+    setError("");
+    setNotice("");
+    setUserForm({
+      id: u.id,
+      email: u.email,
+      name: u.name || "",
+      isAdmin: u.isAdmin,
+    });
+    setUserPanelMode("edit");
+  }
+
+  function closeUserPanel() {
+    setUserPanelMode(null);
+    setUserForm(EMPTY_USER_FORM);
+  }
+
   async function handleSaveSite(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -74,10 +127,10 @@ export function AdminPanel({
         ...siteForm,
         id: siteForm.id || undefined,
       });
-      setSiteForm(EMPTY_SITE_FORM);
+      closeSitePanel();
       setNotice("Website configuration saved.");
       await reload();
-      onSitesChanged();
+      await refreshSites();
     } catch (err: any) {
       setError(err?.message || "Failed to save site");
     }
@@ -88,8 +141,9 @@ export function AdminPanel({
     setError("");
     try {
       await api.deleteSite(siteId);
+      if (siteForm.id === siteId) closeSitePanel();
       await reload();
-      onSitesChanged();
+      await refreshSites();
     } catch (err: any) {
       setError(err?.message || "Failed to delete site");
     }
@@ -101,17 +155,17 @@ export function AdminPanel({
     setNotice("");
     try {
       await api.upsertUser({
-        email: newUserEmail,
-        name: newUserName || undefined,
-        isAdmin: newUserIsAdmin,
+        id: userForm.id || undefined,
+        email: userForm.email,
+        name: userForm.name || undefined,
+        isAdmin: userForm.isAdmin,
       });
-      setNewUserEmail("");
-      setNewUserName("");
-      setNewUserIsAdmin(false);
-      setNotice("Authorized user added.");
+      const wasEdit = Boolean(userForm.id);
+      closeUserPanel();
+      setNotice(wasEdit ? "User updated." : "Authorized user added.");
       await reload();
     } catch (err: any) {
-      setError(err?.message || "Failed to add user");
+      setError(err?.message || "Failed to save user");
     }
   }
 
@@ -120,13 +174,17 @@ export function AdminPanel({
     setError("");
     try {
       await api.deleteUser(userId);
+      if (userForm.id === userId) closeUserPanel();
       await reload();
     } catch (err: any) {
       setError(err?.message || "Failed to delete user");
     }
   }
 
-  function getAccess(userId: string, siteId: string): SiteAccessRecord | undefined {
+  function getAccess(
+    userId: string,
+    siteId: string
+  ): SiteAccessRecord | undefined {
     return siteAccess.find((a) => a.userId === userId && a.siteId === siteId);
   }
 
@@ -143,7 +201,7 @@ export function AdminPanel({
         await api.setSiteAccess(userId, siteId, mode === "publish");
       }
       await reload();
-      onSitesChanged();
+      await refreshSites();
     } catch (err: any) {
       setError(err?.message || "Failed to update site permission");
     }
@@ -153,364 +211,514 @@ export function AdminPanel({
     <div className="dashboard-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <button className="btn btn-secondary" onClick={onBack}>
-            ← Back to Websites
-          </button>
-          <strong>Admin Console</strong>
+          <div className="brand-pill">W</div>
+          <strong>Web Studio</strong>
         </div>
         <div className="topbar-right">
-          <div className="segmented">
-            <button
-              className={tab === "sites" ? "active" : ""}
-              onClick={() => setTab("sites")}
-            >
-              Websites &amp; Git ({sites.length})
-            </button>
-            <button
-              className={tab === "users" ? "active" : ""}
-              onClick={() => setTab("users")}
-            >
-              Users &amp; Permissions ({users.length})
-            </button>
-          </div>
+          <UserMenu />
         </div>
       </header>
 
       <main className="dashboard-main">
+        <div className="admin-header">
+          <h1 className="admin-page-title">Admin Console</h1>
+        </div>
+
+        <div className="admin-tabs" role="tablist" aria-label="Admin sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "sites"}
+            className={`admin-tab${tab === "sites" ? " active" : ""}`}
+            onClick={() => switchTab("sites")}
+          >
+            Websites &amp; Git
+            <span className="admin-tab-count">{sites.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "users"}
+            className={`admin-tab${tab === "users" ? " active" : ""}`}
+            onClick={() => switchTab("users")}
+          >
+            Users &amp; Permissions
+            <span className="admin-tab-count">{users.length}</span>
+          </button>
+        </div>
+
         {error && <div className="banner banner-error">{error}</div>}
         {notice && <div className="banner banner-success">{notice}</div>}
 
         {tab === "sites" ? (
-          <div className="admin-two-col">
+          <div
+            className={`admin-layout${sitePanelMode ? " admin-layout--split" : ""}`}
+          >
             <section className="panel-card">
-              <h3>{siteForm.id ? "Edit Website" : "Connect a Website"}</h3>
-              <form onSubmit={handleSaveSite} className="stack-form">
-                <label className="field">
-                  <span>Display Name *</span>
-                  <input
-                    className="input"
-                    value={siteForm.name}
-                    onChange={(e) => {
-                      const name = e.target.value;
-                      setSiteForm((f) => ({
-                        ...f,
-                        name,
-                        slug:
-                          f.id || f.slug
-                            ? f.slug
-                            : name
-                                .toLowerCase()
-                                .replace(/[^a-z0-9]+/g, "-")
-                                .replace(/^-|-$/g, ""),
-                      }));
-                    }}
-                    placeholder="Escola Portuguesa Vancouver"
-                    required
-                  />
-                </label>
+              <div className="panel-card-header">
+                <h3>Configured Websites</h3>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openCreateSite}
+                >
+                  <Plus />
+                  Add Website
+                </button>
+              </div>
 
-                <label className="field">
-                  <span>URL Slug *</span>
-                  <input
-                    className="input"
-                    value={siteForm.slug}
-                    onChange={(e) =>
-                      setSiteForm((f) => ({ ...f, slug: e.target.value }))
-                    }
-                    placeholder="escola-portguesa"
-                    required
-                  />
-                </label>
+              {sites.length === 0 ? (
+                <p className="muted small" style={{ margin: 0 }}>
+                  No websites configured yet. Click{" "}
+                  <strong>Add Website</strong> to connect a repository.
+                </p>
+              ) : (
+                <div className="list-stack">
+                  {sites.map((s) => {
+                    const isEditing =
+                      sitePanelMode === "edit" && siteForm.id === s.id;
+                    return (
+                      <div
+                        key={s.id}
+                        className={`admin-list-item${isEditing ? " admin-list-item--active" : ""}`}
+                      >
+                        <div className="admin-list-item-main">
+                          <div className="admin-list-item-title">
+                            <strong>{s.name}</strong>
+                            <span className="muted small">({s.slug})</span>
+                          </div>
+                          <div className="muted small">
+                            {s.repoMode === "local"
+                              ? `Local: ${s.localPath}`
+                              : `GitHub: ${s.githubOwner}/${s.githubRepo}`}{" "}
+                            • <code>{s.draftBranch}</code> →{" "}
+                            <code>{s.prodBranch}</code>
+                          </div>
+                        </div>
+                        <div className="field-row">
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => openEditSite(s)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => handleDeleteSite(s.id)}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
-                {devBypassEnabled && (
+            {sitePanelMode && (
+              <section className="panel-card">
+                <div className="panel-card-header">
+                  <h3>
+                    {sitePanelMode === "edit"
+                      ? "Edit Website"
+                      : "Connect a Website"}
+                  </h3>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    aria-label="Close panel"
+                    onClick={closeSitePanel}
+                  >
+                    <Xmark />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveSite} className="stack-form">
                   <label className="field">
-                    <span>Repository Source</span>
-                    <select
-                      className="input"
-                      value={siteForm.repoMode}
-                      onChange={(e) =>
-                        setSiteForm((f) => ({
-                          ...f,
-                          repoMode: e.target.value as "github" | "local",
-                        }))
-                      }
-                    >
-                      <option value="github">GitHub Repository (Prod)</option>
-                      <option value="local">
-                        Local Filesystem Repo (Dev Only)
-                      </option>
-                    </select>
-                  </label>
-                )}
-
-                {siteForm.repoMode === "github" ? (
-                  <>
-                    <div className="field-grid-2">
-                      <label className="field">
-                        <span>GitHub Owner / Org *</span>
-                        <input
-                          className="input"
-                          value={siteForm.githubOwner}
-                          onChange={(e) =>
-                            setSiteForm((f) => ({
-                              ...f,
-                              githubOwner: e.target.value.trim(),
-                            }))
-                          }
-                          placeholder="your-github-org"
-                          required
-                        />
-                      </label>
-                      <label className="field">
-                        <span>GitHub Repo Name *</span>
-                        <input
-                          className="input"
-                          value={siteForm.githubRepo}
-                          onChange={(e) =>
-                            setSiteForm((f) => ({
-                              ...f,
-                              githubRepo: e.target.value.trim(),
-                            }))
-                          }
-                          placeholder="escola-portguesa"
-                          required
-                        />
-                      </label>
-                    </div>
-                    <label className="field">
-                      <span>GitHub App Installation ID (optional — auto-detected)</span>
-                      <input
-                        className="input"
-                        value={siteForm.githubInstallationId}
-                        onChange={(e) =>
-                          setSiteForm((f) => ({
-                            ...f,
-                            githubInstallationId: e.target.value.trim(),
-                          }))
-                        }
-                        placeholder="Auto-detected from repo installation"
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <label className="field">
-                    <span>Local Repo Path *</span>
+                    <span>Display Name *</span>
                     <input
                       className="input"
-                      value={siteForm.localPath}
-                      onChange={(e) =>
-                        setSiteForm((f) => ({ ...f, localPath: e.target.value }))
-                      }
-                      placeholder="../escola-portguesa"
+                      value={siteForm.name}
+                      onChange={(e) => {
+                        const name = e.target.value;
+                        setSiteForm((f) => ({
+                          ...f,
+                          name,
+                          slug:
+                            f.id || f.slug
+                              ? f.slug
+                              : name
+                                  .toLowerCase()
+                                  .replace(/[^a-z0-9]+/g, "-")
+                                  .replace(/^-|-$/g, ""),
+                        }));
+                      }}
+                      placeholder="Escola Portuguesa Vancouver"
                       required
                     />
                   </label>
-                )}
 
-                <div className="field-grid-2">
                   <label className="field">
-                    <span>Production Branch</span>
+                    <span>URL Slug *</span>
                     <input
                       className="input"
-                      value={siteForm.prodBranch}
+                      value={siteForm.slug}
                       onChange={(e) =>
-                        setSiteForm((f) => ({ ...f, prodBranch: e.target.value }))
+                        setSiteForm((f) => ({ ...f, slug: e.target.value }))
                       }
+                      placeholder="escola-portguesa"
+                      required
                     />
                   </label>
+
+                  {devBypassEnabled && (
+                    <label className="field">
+                      <span>Repository Source</span>
+                      <select
+                        className="input"
+                        value={siteForm.repoMode}
+                        onChange={(e) =>
+                          setSiteForm((f) => ({
+                            ...f,
+                            repoMode: e.target.value as "github" | "local",
+                          }))
+                        }
+                      >
+                        <option value="github">
+                          GitHub Repository (Prod)
+                        </option>
+                        <option value="local">
+                          Local Filesystem Repo (Dev Only)
+                        </option>
+                      </select>
+                    </label>
+                  )}
+
+                  {siteForm.repoMode === "github" ? (
+                    <>
+                      <div className="field-grid-2">
+                        <label className="field">
+                          <span>GitHub Owner / Org *</span>
+                          <input
+                            className="input"
+                            value={siteForm.githubOwner}
+                            onChange={(e) =>
+                              setSiteForm((f) => ({
+                                ...f,
+                                githubOwner: e.target.value.trim(),
+                              }))
+                            }
+                            placeholder="your-github-org"
+                            required
+                          />
+                        </label>
+                        <label className="field">
+                          <span>GitHub Repo Name *</span>
+                          <input
+                            className="input"
+                            value={siteForm.githubRepo}
+                            onChange={(e) =>
+                              setSiteForm((f) => ({
+                                ...f,
+                                githubRepo: e.target.value.trim(),
+                              }))
+                            }
+                            placeholder="escola-portguesa"
+                            required
+                          />
+                        </label>
+                      </div>
+                      <label className="field">
+                        <span>
+                          GitHub App Installation ID (optional — auto-detected)
+                        </span>
+                        <input
+                          className="input"
+                          value={siteForm.githubInstallationId}
+                          onChange={(e) =>
+                            setSiteForm((f) => ({
+                              ...f,
+                              githubInstallationId: e.target.value.trim(),
+                            }))
+                          }
+                          placeholder="Auto-detected from repo installation"
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <label className="field">
+                      <span>Local Repo Path *</span>
+                      <input
+                        className="input"
+                        value={siteForm.localPath}
+                        onChange={(e) =>
+                          setSiteForm((f) => ({
+                            ...f,
+                            localPath: e.target.value,
+                          }))
+                        }
+                        placeholder="../escola-portguesa"
+                        required
+                      />
+                    </label>
+                  )}
+
+                  <div className="field-grid-2">
+                    <label className="field">
+                      <span>Production Branch</span>
+                      <input
+                        className="input"
+                        value={siteForm.prodBranch}
+                        onChange={(e) =>
+                          setSiteForm((f) => ({
+                            ...f,
+                            prodBranch: e.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Draft Branch</span>
+                      <input
+                        className="input"
+                        value={siteForm.draftBranch}
+                        onChange={(e) =>
+                          setSiteForm((f) => ({
+                            ...f,
+                            draftBranch: e.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+
                   <label className="field">
-                    <span>Draft Branch</span>
+                    <span>Live Production URL</span>
                     <input
                       className="input"
-                      value={siteForm.draftBranch}
+                      value={siteForm.liveUrl}
+                      onChange={(e) =>
+                        setSiteForm((f) => ({ ...f, liveUrl: e.target.value }))
+                      }
+                      placeholder="https://escolaportuguesavancouver.ca"
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span>Draft / Branch Preview URL</span>
+                    <input
+                      className="input"
+                      value={siteForm.previewUrl}
                       onChange={(e) =>
                         setSiteForm((f) => ({
                           ...f,
-                          draftBranch: e.target.value,
+                          previewUrl: e.target.value,
                         }))
                       }
+                      placeholder="https://editor-draft.escola-portguesa.pages.dev"
                     />
                   </label>
-                </div>
 
-                <label className="field">
-                  <span>Live Production URL</span>
-                  <input
-                    className="input"
-                    value={siteForm.liveUrl}
-                    onChange={(e) =>
-                      setSiteForm((f) => ({ ...f, liveUrl: e.target.value }))
-                    }
-                    placeholder="https://escolaportuguesavancouver.ca"
-                  />
-                </label>
-
-                <label className="field">
-                  <span>Draft / Branch Preview URL</span>
-                  <input
-                    className="input"
-                    value={siteForm.previewUrl}
-                    onChange={(e) =>
-                      setSiteForm((f) => ({ ...f, previewUrl: e.target.value }))
-                    }
-                    placeholder="https://editor-draft.escola-portguesa.pages.dev"
-                  />
-                </label>
-
-                <div className="field-row">
-                  <button type="submit" className="btn btn-primary">
-                    {siteForm.id ? "Update Website" : "Add Website"}
-                  </button>
-                  {siteForm.id && (
+                  <div className="field-row">
+                    <button type="submit" className="btn btn-primary">
+                      {sitePanelMode === "edit"
+                        ? "Save Changes"
+                        : "Add Website"}
+                    </button>
                     <button
                       type="button"
                       className="btn btn-ghost"
-                      onClick={() => setSiteForm(EMPTY_SITE_FORM)}
+                      onClick={closeSitePanel}
                     >
-                      Cancel Edit
+                      Cancel
                     </button>
-                  )}
-                </div>
-              </form>
-            </section>
-
-            <section className="panel-card">
-              <h3>Configured Websites</h3>
-              <div className="list-stack">
-                {sites.map((s) => (
-                  <div key={s.id} className="list-row">
-                    <div>
-                      <strong>{s.name}</strong>{" "}
-                      <span className="muted">({s.slug})</span>
-                      <div className="muted small">
-                        {s.repoMode === "local"
-                          ? `Local: ${s.localPath}`
-                          : `GitHub: ${s.githubOwner}/${s.githubRepo}`}{" "}
-                        • <code>{s.draftBranch}</code> →{" "}
-                        <code>{s.prodBranch}</code>
-                      </div>
-                    </div>
-                    <div className="field-row">
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => setSiteForm({ ...s })}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        className="btn btn-danger btn-sm"
-                        onClick={() => handleDeleteSite(s.id)}
-                      >
-                        Delete
-                      </button>
-                    </div>
                   </div>
-                ))}
-              </div>
-            </section>
+                </form>
+              </section>
+            )}
           </div>
         ) : (
-          <div className="admin-two-col">
+          <div
+            className={`admin-layout${userPanelMode ? " admin-layout--split" : ""}`}
+          >
             <section className="panel-card">
-              <h3>Authorize Google Account</h3>
-              <form onSubmit={handleSaveUser} className="stack-form">
-                <label className="field">
-                  <span>Client Google Email *</span>
-                  <input
-                    type="email"
-                    className="input"
-                    value={newUserEmail}
-                    onChange={(e) => setNewUserEmail(e.target.value)}
-                    placeholder="client@gmail.com"
-                    required
-                  />
-                </label>
-                <label className="field">
-                  <span>Display Name</span>
-                  <input
-                    className="input"
-                    value={newUserName}
-                    onChange={(e) => setNewUserName(e.target.value)}
-                    placeholder="Rosa Marques"
-                  />
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={newUserIsAdmin}
-                    onChange={(e) => setNewUserIsAdmin(e.target.checked)}
-                  />
-                  <span>Grant full Admin Panel access (access all sites)</span>
-                </label>
-                <button type="submit" className="btn btn-primary">
-                  Authorize User
+              <div className="panel-card-header">
+                <h3>Users &amp; Per-Website Permissions</h3>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openCreateUser}
+                >
+                  <Plus />
+                  Add User
                 </button>
-              </form>
-            </section>
+              </div>
 
-            <section className="panel-card">
-              <h3>Users &amp; Per-Website Permissions</h3>
-              <div className="list-stack">
-                {users.map((u) => (
-                  <div key={u.id} className="user-perm-card">
-                    <div className="list-row">
-                      <div>
-                        <strong>{u.name || u.email}</strong>{" "}
-                        <span className="muted">{u.email}</span>{" "}
-                        {u.isAdmin && (
-                          <span className="badge badge-blue">Admin</span>
+              {users.length === 0 ? (
+                <p className="muted small" style={{ margin: 0 }}>
+                  No authorized users yet. Click <strong>Add User</strong> to
+                  grant access.
+                </p>
+              ) : (
+                <div className="list-stack">
+                  {users.map((u) => {
+                    const isEditing =
+                      userPanelMode === "edit" && userForm.id === u.id;
+                    return (
+                      <div
+                        key={u.id}
+                        className={`user-perm-card${isEditing ? " admin-list-item--active" : ""}`}
+                      >
+                        <div className="user-perm-header">
+                          <div className="admin-list-item-title">
+                            <strong>{u.name || u.email}</strong>
+                            <span className="muted small">{u.email}</span>
+                            {u.isAdmin && (
+                              <span className="badge badge-blue">Admin</span>
+                            )}
+                          </div>
+                          <div className="field-row">
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => openEditUser(u)}
+                            >
+                              Edit
+                            </button>
+                            {u.id !== currentUser?.id && (
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => handleDeleteUser(u.id)}
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {!u.isAdmin && sites.length > 0 && (
+                          <div className="perm-matrix">
+                            {sites.map((s) => {
+                              const acc = getAccess(u.id, s.id);
+                              const val = !acc
+                                ? "none"
+                                : acc.canPublish
+                                  ? "publish"
+                                  : "draft";
+                              return (
+                                <div key={s.id} className="perm-row">
+                                  <span>{s.name}</span>
+                                  <select
+                                    className="input input-sm perm-select"
+                                    value={val}
+                                    onChange={(e) =>
+                                      handleAccessChange(
+                                        u.id,
+                                        s.id,
+                                        e.target.value as any
+                                      )
+                                    }
+                                  >
+                                    <option value="none">No Access</option>
+                                    <option value="draft">
+                                      Editor (Save Draft Only)
+                                    </option>
+                                    <option value="publish">
+                                      Publisher (Draft + Publish Live)
+                                    </option>
+                                  </select>
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
-                      {u.id !== currentUser.id && (
-                        <button
-                          className="btn btn-danger btn-sm"
-                          onClick={() => handleDeleteUser(u.id)}
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-
-                    {!u.isAdmin && sites.length > 0 && (
-                      <div className="perm-matrix">
-                        {sites.map((s) => {
-                          const acc = getAccess(u.id, s.id);
-                          const val = !acc
-                            ? "none"
-                            : acc.canPublish
-                              ? "publish"
-                              : "draft";
-                          return (
-                            <div key={s.id} className="perm-row">
-                              <span>{s.name}</span>
-                              <select
-                                className="input input-sm"
-                                value={val}
-                                onChange={(e) =>
-                                  handleAccessChange(
-                                    u.id,
-                                    s.id,
-                                    e.target.value as any
-                                  )
-                                }
-                              >
-                                <option value="none">No Access</option>
-                                <option value="draft">
-                                  Editor (Save Draft Only)
-                                </option>
-                                <option value="publish">
-                                  Publisher (Draft + Publish Live)
-                                </option>
-                              </select>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
+
+            {userPanelMode && (
+              <section className="panel-card">
+                <div className="panel-card-header">
+                  <h3>
+                    {userPanelMode === "edit"
+                      ? "Edit User"
+                      : "Authorize Google Account"}
+                  </h3>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    aria-label="Close panel"
+                    onClick={closeUserPanel}
+                  >
+                    <Xmark />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveUser} className="stack-form">
+                  <label className="field">
+                    <span>Client Google Email *</span>
+                    <input
+                      type="email"
+                      className="input"
+                      value={userForm.email}
+                      onChange={(e) =>
+                        setUserForm((f) => ({ ...f, email: e.target.value }))
+                      }
+                      placeholder="client@gmail.com"
+                      required
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Display Name</span>
+                    <input
+                      className="input"
+                      value={userForm.name}
+                      onChange={(e) =>
+                        setUserForm((f) => ({ ...f, name: e.target.value }))
+                      }
+                      placeholder="Rosa Marques"
+                    />
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={userForm.isAdmin}
+                      disabled={userForm.id === currentUser?.id}
+                      onChange={(e) =>
+                        setUserForm((f) => ({
+                          ...f,
+                          isAdmin: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>
+                      Grant full Admin Panel access (access all sites)
+                    </span>
+                  </label>
+                  <div className="field-row">
+                    <button type="submit" className="btn btn-primary">
+                      {userPanelMode === "edit"
+                        ? "Save Changes"
+                        : "Authorize User"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={closeUserPanel}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
           </div>
         )}
       </main>

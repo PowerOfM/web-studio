@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation } from "wouter";
 import type {
   BranchStatus,
   VfsFile,
@@ -14,10 +15,10 @@ import { normalizePagePath, VisualCanvas } from "./VisualCanvas";
 
 interface Props {
   siteId: string;
-  onExit: () => void;
 }
 
-export function EditorWorkspace({ siteId, onExit }: Props) {
+export function EditorWorkspace({ siteId }: Props) {
+  const [, setLocation] = useLocation();
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [baseFiles, setBaseFiles] = useState<Record<string, VfsFile>>({});
   const [workingFiles, setWorkingFiles] = useState<Record<string, VfsFile>>({});
@@ -348,7 +349,7 @@ export function EditorWorkspace({ siteId, onExit }: Props) {
     return (
       <div className="dashboard-shell">
         <header className="topbar">
-          <button className="btn btn-secondary" onClick={onExit}>
+          <button className="btn btn-secondary" onClick={() => setLocation("/")}>
             ← Back
           </button>
         </header>
@@ -378,7 +379,7 @@ export function EditorWorkspace({ siteId, onExit }: Props) {
     <div className="editor-shell">
       <header className="editor-topbar">
         <div className="topbar-left">
-          <button className="btn btn-ghost btn-sm" onClick={onExit}>
+          <button className="btn btn-ghost btn-sm" onClick={() => setLocation("/")}>
             ← Sites
           </button>
           <button
@@ -488,6 +489,18 @@ export function EditorWorkspace({ siteId, onExit }: Props) {
               </a>
             )}
 
+
+          {(changedFiles.length > 0 || hasSavedDraftCommits) && (
+            <button
+              className="btn btn-ghost btn-sm"
+              disabled={Boolean(gitBusy)}
+              onClick={handleDiscardDraft}
+              title="Discard draft branch and unsaved edits"
+            >
+              Discard
+            </button>
+          )}
+
           <button
             className="btn btn-secondary btn-sm"
             disabled={changedFiles.length === 0 || Boolean(gitBusy)}
@@ -516,17 +529,6 @@ export function EditorWorkspace({ siteId, onExit }: Props) {
               onClick={handlePublish}
             >
               {gitBusy === "publishing" ? "Publishing..." : "Publish Live"}
-            </button>
-          )}
-
-          {(changedFiles.length > 0 || hasSavedDraftCommits) && (
-            <button
-              className="btn btn-ghost btn-sm"
-              disabled={Boolean(gitBusy)}
-              onClick={handleDiscardDraft}
-              title="Discard draft branch and unsaved edits"
-            >
-              Discard
             </button>
           )}
 

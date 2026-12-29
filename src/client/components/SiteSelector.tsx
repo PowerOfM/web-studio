@@ -1,22 +1,12 @@
 import { ArrowRight } from "iconoir-react";
-import type { SiteWithPermission, UserRecord } from "../../shared/types";
+import { useLocation } from "wouter";
+import { useAppStore } from "../store/appStore";
 import { UserMenu } from "./UserMenu";
 
-interface Props {
-  user: UserRecord;
-  sites: SiteWithPermission[];
-  onSelectSite: (siteId: string) => void;
-  onOpenAdmin: () => void;
-  onLogout: () => void;
-}
+export function SiteSelector() {
+  const { user, sites } = useAppStore();
+  const [, setLocation] = useLocation();
 
-export function SiteSelector({
-  user,
-  sites,
-  onSelectSite,
-  onOpenAdmin,
-  onLogout,
-}: Props) {
   return (
     <div className="dashboard-shell">
       <header className="topbar">
@@ -25,19 +15,14 @@ export function SiteSelector({
           <strong>Web Studio</strong>
         </div>
         <div className="topbar-right">
-          <UserMenu
-            user={user}
-            currentView="sites"
-            onOpenAdmin={onOpenAdmin}
-            onLogout={onLogout}
-          />
+          <UserMenu />
         </div>
       </header>
 
       <main className="dashboard-main">
         <div className="dashboard-header">
           <div>
-            <h2>Your Websites</h2>
+            <h1>Your Websites</h1>
             <p className="muted">
               Here are the websites that you have access to edit. Select one to
               begin making direct visual edits or ask the AI Assistant to do it
@@ -50,7 +35,7 @@ export function SiteSelector({
           <div className="empty-card">
             <h3>No websites assigned yet</h3>
             <p className="muted">
-              {user.isAdmin
+              {user?.isAdmin
                 ? "Open the Admin Panel to connect your first GitHub website repository."
                 : "Ask your administrator to grant your account access to a website."}
             </p>
@@ -79,7 +64,11 @@ export function SiteSelector({
                 <div className="site-card-actions">
                   <button
                     className="btn btn-primary"
-                    onClick={() => onSelectSite(site.slug || site.id)}
+                    onClick={() =>
+                      setLocation(
+                        `/editor/${encodeURIComponent(site.slug || site.id)}`
+                      )
+                    }
                   >
                     Open Editor
                     <ArrowRight />

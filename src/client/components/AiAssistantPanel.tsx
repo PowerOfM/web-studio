@@ -123,8 +123,7 @@ export function AiAssistantPanel({
     <aside className="right-ai-panel">
       <div className="ai-header">
         <div>
-          <strong>AI Website Co-Editor</strong>
-          <div className="muted small">Edits files live in your browser</div>
+          <strong>AI Assistant</strong>
         </div>
         {allowedModels.length > 1 && (
           <select
