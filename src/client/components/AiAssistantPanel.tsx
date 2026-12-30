@@ -37,9 +37,9 @@ interface Props {
 }
 
 const QUICK_PROMPTS = [
-  "Add a snow day note on the next February Saturday in the calendar",
-  "Add a new section to the home page",
-  "Create a new page template for an event calendar",
+  "Add this new team member on the About Us page:",
+  "Change the intro on this page to say:",
+  "Add a new section to the home page that says:",
 ];
 
 const MAX_SAVED_SESSIONS = 10;
