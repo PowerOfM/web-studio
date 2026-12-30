@@ -32,8 +32,9 @@ function readStoredWidth(key: string, fallback: number, min: number, max: number
   try {
     const raw = Number(localStorage.getItem(key));
     if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
-  } catch {
-    // ignore storage errors
+  } catch (error) {
+    console.warn('Unable to read stored sidebar width values', error)
+    localStorage.removeItem(key)
   }
   return fallback;
 }
