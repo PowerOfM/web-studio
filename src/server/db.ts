@@ -1,4 +1,7 @@
 import type {
+  AiLogEvent,
+  AiLogStatus,
+  AiSessionLogRecord,
   SiteAccessRecord,
   SiteRecord,
   SiteWithPermission,
@@ -39,6 +42,20 @@ export interface EditorDatabase {
     canPublish: boolean
   ): Promise<void>;
   removeSiteAccess(userId: string, siteId: string): Promise<void>;
+
+  getSetting(key: string): Promise<string | null>;
+  setSetting(key: string, value: string): Promise<void>;
+  deleteSetting(key: string): Promise<void>;
+
+  insertAiSessionLog(
+    input: Omit<AiSessionLogRecord, "id" | "createdAt">
+  ): Promise<AiSessionLogRecord>;
+  listAiSessionLogs(options?: {
+    siteId?: string;
+    status?: AiLogStatus;
+    limit?: number;
+  }): Promise<AiSessionLogRecord[]>;
+  clearAiSessionLogs(): Promise<void>;
 }
 
 function mapUserRow(row: any): UserRecord {
@@ -66,6 +83,42 @@ function mapSiteRow(row: any): SiteRecord {
     liveUrl: String(row.live_url ?? ""),
     previewUrl: String(row.preview_url ?? ""),
     localPath: String(row.local_path ?? ""),
+    createdAt: String(row.created_at ?? ""),
+  };
+}
+
+function mapAiLogRow(row: any): AiSessionLogRecord {
+  let modifiedPaths: string[] = [];
+  let events: AiLogEvent[] = [];
+  try {
+    modifiedPaths = JSON.parse(String(row.modified_paths || "[]"));
+  } catch {
+    modifiedPaths = [];
+  }
+  try {
+    events = JSON.parse(String(row.events_json || "[]"));
+  } catch {
+    events = [];
+  }
+  return {
+    id: String(row.id),
+    siteId: String(row.site_id),
+    siteName: String(row.site_name ?? ""),
+    userId: String(row.user_id),
+    userEmail: String(row.user_email ?? ""),
+    model: String(row.model ?? ""),
+    pagePath: String(row.page_path ?? "/"),
+    prompt: String(row.prompt ?? ""),
+    status: (row.status || "completed") as AiLogStatus,
+    stepsCount: Number(row.steps_count ?? 0),
+    toolCallsCount: Number(row.tool_calls_count ?? 0),
+    promptTokens: Number(row.prompt_tokens ?? 0),
+    completionTokens: Number(row.completion_tokens ?? 0),
+    durationMs: Number(row.duration_ms ?? 0),
+    modifiedPaths,
+    replyPreview: String(row.reply_preview ?? ""),
+    errorMessage: String(row.error_message ?? ""),
+    events,
     createdAt: String(row.created_at ?? ""),
   };
 }
@@ -346,6 +399,155 @@ export class D1EditorDatabase implements EditorDatabase {
       .bind(userId, siteId)
       .run();
   }
+
+  private async ensureSettingsTable(): Promise<void> {
+    await this.db
+      .prepare(
+        "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))"
+      )
+      .run();
+  }
+
+  async getSetting(key: string): Promise<string | null> {
+    try {
+      const row = await this.db
+        .prepare("SELECT value FROM app_settings WHERE key = ? LIMIT 1")
+        .bind(key)
+        .first<{ value: string }>();
+      return row ? String(row.value) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async setSetting(key: string, value: string): Promise<void> {
+    await this.ensureSettingsTable();
+    await this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_at)
+         VALUES (?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+      )
+      .bind(key, value)
+      .run();
+  }
+
+  async deleteSetting(key: string): Promise<void> {
+    try {
+      await this.db
+        .prepare("DELETE FROM app_settings WHERE key = ?")
+        .bind(key)
+        .run();
+    } catch {
+      // table may not exist yet
+    }
+  }
+
+  private async ensureAiLogsTable(): Promise<void> {
+    await this.db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS ai_session_logs (
+          id TEXT PRIMARY KEY,
+          site_id TEXT NOT NULL,
+          site_name TEXT NOT NULL DEFAULT '',
+          user_id TEXT NOT NULL,
+          user_email TEXT NOT NULL DEFAULT '',
+          model TEXT NOT NULL DEFAULT '',
+          page_path TEXT NOT NULL DEFAULT '/',
+          prompt TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'completed',
+          steps_count INTEGER NOT NULL DEFAULT 0,
+          tool_calls_count INTEGER NOT NULL DEFAULT 0,
+          prompt_tokens INTEGER NOT NULL DEFAULT 0,
+          completion_tokens INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          modified_paths TEXT NOT NULL DEFAULT '[]',
+          reply_preview TEXT NOT NULL DEFAULT '',
+          error_message TEXT NOT NULL DEFAULT '',
+          events_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )`
+      )
+      .run();
+  }
+
+  async insertAiSessionLog(
+    input: Omit<AiSessionLogRecord, "id" | "createdAt">
+  ): Promise<AiSessionLogRecord> {
+    await this.ensureAiLogsTable();
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    await this.db
+      .prepare(
+        `INSERT INTO ai_session_logs (
+          id, site_id, site_name, user_id, user_email, model, page_path,
+          prompt, status, steps_count, tool_calls_count, prompt_tokens,
+          completion_tokens, duration_ms, modified_paths, reply_preview,
+          error_message, events_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id,
+        input.siteId,
+        input.siteName,
+        input.userId,
+        input.userEmail,
+        input.model,
+        input.pagePath,
+        input.prompt,
+        input.status,
+        input.stepsCount,
+        input.toolCallsCount,
+        input.promptTokens,
+        input.completionTokens,
+        input.durationMs,
+        JSON.stringify(input.modifiedPaths ?? []),
+        input.replyPreview ?? "",
+        input.errorMessage ?? "",
+        JSON.stringify(input.events ?? []),
+        createdAt
+      )
+      .run();
+    return { id, createdAt, ...input };
+  }
+
+  async listAiSessionLogs(options?: {
+    siteId?: string;
+    status?: AiLogStatus;
+    limit?: number;
+  }): Promise<AiSessionLogRecord[]> {
+    try {
+      const limit = Math.min(Math.max(options?.limit ?? 100, 1), 200);
+      const clauses: string[] = [];
+      const bindings: any[] = [];
+      if (options?.siteId) {
+        clauses.push("site_id = ?");
+        bindings.push(options.siteId);
+      }
+      if (options?.status) {
+        clauses.push("status = ?");
+        bindings.push(options.status);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const res = await this.db
+        .prepare(
+          `SELECT * FROM ai_session_logs ${where} ORDER BY created_at DESC LIMIT ?`
+        )
+        .bind(...bindings, limit)
+        .all();
+      return (res.results ?? []).map(mapAiLogRow);
+    } catch {
+      return [];
+    }
+  }
+
+  async clearAiSessionLogs(): Promise<void> {
+    try {
+      await this.db.prepare("DELETE FROM ai_session_logs").run();
+    } catch {
+      // table may not exist yet
+    }
+  }
 }
 
 /**
@@ -355,6 +557,8 @@ export interface MemoryDbState {
   users: UserRecord[];
   sites: SiteRecord[];
   siteAccess: SiteAccessRecord[];
+  settings: Record<string, string>;
+  aiLogs: AiSessionLogRecord[];
 }
 
 export class MemoryEditorDatabase implements EditorDatabase {
@@ -369,6 +573,8 @@ export class MemoryEditorDatabase implements EditorDatabase {
       users: initial?.users ?? [],
       sites: initial?.sites ?? [],
       siteAccess: initial?.siteAccess ?? [],
+      settings: initial?.settings ?? {},
+      aiLogs: initial?.aiLogs ?? [],
     };
     this.onPersist = onPersist;
   }
@@ -561,6 +767,59 @@ export class MemoryEditorDatabase implements EditorDatabase {
     this.state.siteAccess = this.state.siteAccess.filter(
       (a) => !(a.userId === userId && a.siteId === siteId)
     );
+    await this.save();
+  }
+
+  async getSetting(key: string): Promise<string | null> {
+    return Object.prototype.hasOwnProperty.call(this.state.settings, key)
+      ? this.state.settings[key]
+      : null;
+  }
+
+  async setSetting(key: string, value: string): Promise<void> {
+    this.state.settings[key] = value;
+    await this.save();
+  }
+
+  async deleteSetting(key: string): Promise<void> {
+    delete this.state.settings[key];
+    await this.save();
+  }
+
+  async insertAiSessionLog(
+    input: Omit<AiSessionLogRecord, "id" | "createdAt">
+  ): Promise<AiSessionLogRecord> {
+    const record: AiSessionLogRecord = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      ...input,
+    };
+    this.state.aiLogs.unshift(record);
+    // Cap local JSON log history to latest 200 sessions
+    if (this.state.aiLogs.length > 200) {
+      this.state.aiLogs = this.state.aiLogs.slice(0, 200);
+    }
+    await this.save();
+    return record;
+  }
+
+  async listAiSessionLogs(options?: {
+    siteId?: string;
+    status?: AiLogStatus;
+    limit?: number;
+  }): Promise<AiSessionLogRecord[]> {
+    const limit = Math.min(Math.max(options?.limit ?? 100, 1), 200);
+    return this.state.aiLogs
+      .filter((log) => {
+        if (options?.siteId && log.siteId !== options.siteId) return false;
+        if (options?.status && log.status !== options.status) return false;
+        return true;
+      })
+      .slice(0, limit);
+  }
+
+  async clearAiSessionLogs(): Promise<void> {
+    this.state.aiLogs = [];
     await this.save();
   }
 }

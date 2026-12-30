@@ -1,4 +1,4 @@
--- Cloudflare D1 (SQLite) initial migration for web-editor
+-- Cloudflare D1 (SQLite) initial migration for web-studio
 -- Only 3 core tables required thanks to stateless Google OIDC + signed JWT sessions.
 
 CREATE TABLE IF NOT EXISTS users (

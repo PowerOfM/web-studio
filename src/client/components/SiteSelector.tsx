@@ -1,4 +1,4 @@
-import { ArrowRight } from "iconoir-react";
+import { RiArrowRightLine } from "@remixicon/react";
 import { useLocation } from "wouter";
 import { useAppStore } from "../store/appStore";
 import { UserMenu } from "./UserMenu";
@@ -7,13 +7,19 @@ export function SiteSelector() {
   const { user, sites } = useAppStore();
   const [, setLocation] = useLocation();
 
+  function handleLogoClick(e: React.MouseEvent<HTMLAnchorElement>) {
+    e.preventDefault()
+    setLocation('/')
+  }
+
+
   return (
     <div className="dashboard-shell">
       <header className="topbar">
-        <div className="topbar-left">
+        <a className="topbar-left" href="/" onClick={handleLogoClick}>
           <div className="brand-pill">W</div>
           <strong>Web Studio</strong>
-        </div>
+        </a>
         <div className="topbar-right">
           <UserMenu />
         </div>
@@ -71,7 +77,7 @@ export function SiteSelector() {
                     }
                   >
                     Open Editor
-                    <ArrowRight />
+                    <RiArrowRightLine />
                   </button>
                 </div>
               </div>

@@ -4,12 +4,12 @@ import type {
   SaveDraftRequest,
   SiteRecord,
   VfsFile,
-  WebEditorManifest,
+  WebStudioManifest,
 } from "../shared/types";
 import { signGitHubAppJwt } from "./crypto-jwt";
 
 export interface RepoSnapshot {
-  manifest: WebEditorManifest;
+  manifest: WebStudioManifest;
   branchStatus: BranchStatus;
   files: Record<string, VfsFile>;
   mediaPaths: string[];
@@ -60,7 +60,7 @@ function decodeBase64Utf8(b64: string): string {
   return new TextDecoder("utf-8").decode(bytes);
 }
 
-export function buildFallbackManifest(siteName: string): WebEditorManifest {
+export function buildFallbackManifest(siteName: string): WebStudioManifest {
   return {
     version: 1,
     name: siteName,
@@ -100,7 +100,7 @@ export class GitHubRepoProvider implements RepoProvider {
             headers: {
               Authorization: `Bearer ${appJwt}`,
               Accept: "application/vnd.github+json",
-              "User-Agent": "web-editor-worker",
+              "User-Agent": "web-studio-worker",
             },
           }
         );
@@ -120,7 +120,7 @@ export class GitHubRepoProvider implements RepoProvider {
           headers: {
             Authorization: `Bearer ${appJwt}`,
             Accept: "application/vnd.github+json",
-            "User-Agent": "web-editor-worker",
+            "User-Agent": "web-studio-worker",
           },
         }
       );
@@ -161,7 +161,7 @@ export class GitHubRepoProvider implements RepoProvider {
         Authorization: `Bearer ${token}`,
         Accept: "application/vnd.github+json",
         "Content-Type": "application/json",
-        "User-Agent": "web-editor-worker",
+        "User-Agent": "web-studio-worker",
         ...(init?.headers ?? {}),
       },
     });
@@ -251,9 +251,9 @@ export class GitHubRepoProvider implements RepoProvider {
 
     const allBlobs = treeRes.data.tree.filter((item) => item.type === "blob");
 
-    // 1. Load .web-editor.json first if present so we apply its exact permissions
-    let manifest: WebEditorManifest = buildFallbackManifest(site.name);
-    const manifestEntry = allBlobs.find((b) => b.path === ".web-editor.json");
+    // 1. Load .web-studio.json first if present so we apply its exact permissions
+    let manifest: WebStudioManifest = buildFallbackManifest(site.name);
+    const manifestEntry = allBlobs.find((b) => b.path === ".web-studio.json");
     if (manifestEntry) {
       const mRes = await this.ghFetch<{ content: string }>(
         site,

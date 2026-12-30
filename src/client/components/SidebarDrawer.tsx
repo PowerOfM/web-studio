@@ -16,13 +16,29 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS as DndCSS } from "@dnd-kit/utilities";
+import {
+  RiAddLine,
+  RiArrowDownSLine,
+  RiArrowLeftDoubleLine,
+  RiArrowRightDoubleLine,
+  RiArrowRightLine,
+  RiArrowRightSLine,
+  RiCloseLine,
+  RiCodeSSlashLine,
+  RiDeleteBinLine,
+  RiDraggable,
+  RiExpandDiagonalLine,
+  RiExternalLinkLine,
+  RiFileCopyLine,
+  RiUpload2Line,
+} from "@remixicon/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ManifestCollection,
   ManifestField,
   ManifestSettingsGroup,
   VfsFile,
-  WebEditorManifest,
+  WebStudioManifest,
 } from "../../shared/types";
 import {
   compressImageInBrowser,
@@ -42,9 +58,12 @@ import { normalizePagePath } from "./VisualCanvas";
 export type DrawerTab = "settings" | "collections" | "media" | "changes";
 
 interface Props {
+  isOpen: boolean;
+  width: number;
+  onToggleOpen: () => void;
   activeTab: DrawerTab;
   onTabChange: (tab: DrawerTab) => void;
-  manifest: WebEditorManifest;
+  manifest: WebStudioManifest;
   currentPagePath: string;
   workingFiles: Record<string, VfsFile>;
   baseFiles: Record<string, VfsFile>;
@@ -62,15 +81,17 @@ interface Props {
   onUpdateFile: (path: string, content: string) => void;
   onBatchMutateFiles: (
     writes: Array<{ path: string; content: string }>,
-    deletes: string[]
+    deletes: string[],
   ) => void;
   onDeleteFile: (path: string) => void;
   onRevertFile: (path: string) => void;
   onUploadImage: (repoPath: string, compressed: CompressedImageResult) => void;
+  isAdmin?: boolean;
+  onOpenCodeFile?: (path: string) => void;
   onOpenImagePicker: (
     targetDir: string,
     currentVal: string,
-    onPicked: (publicUrl: string) => void
+    onPicked: (publicUrl: string) => void,
   ) => void;
 }
 
@@ -134,18 +155,24 @@ function SortableAccordionItem({
             type="button"
             className="drag-handle"
             title="Drag to reorder"
+            aria-label="Drag to reorder"
             {...attributes}
             {...listeners}
           >
-            ⋮⋮
+            <RiDraggable />
           </button>
         )}
         <div className="accordion-title-click" onClick={onToggle}>
           <span className="order-index">#{index + 1}</span>
           <strong>{title}</strong>
         </div>
-        <button type="button" className="btn btn-ghost btn-xs" onClick={onToggle}>
-          {isOpen ? "▾" : "▸"}
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs icon-btn"
+          onClick={onToggle}
+          aria-label={isOpen ? "Collapse item" : "Expand item"}
+        >
+          {isOpen ? <RiArrowDownSLine /> : <RiArrowRightSLine />}
         </button>
       </div>
       {isOpen && <div className="accordion-body">{children}</div>}
@@ -201,19 +228,23 @@ function SortableGalleryTile({
         type="button"
         className="gallery-del-btn"
         title={`Remove ${repoPath.split("/").pop()}`}
+        aria-label={`Remove ${repoPath.split("/").pop()}`}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
           onDelete();
         }}
       >
-        ✕
+        <RiCloseLine />
       </button>
     </div>
   );
 }
 
 export function SidebarDrawer({
+  isOpen,
+  width,
+  onToggleOpen,
   activeTab,
   onTabChange,
   manifest,
@@ -236,28 +267,29 @@ export function SidebarDrawer({
   onDeleteFile,
   onRevertFile,
   onUploadImage,
+  isAdmin = false,
+  onOpenCodeFile,
   onOpenImagePicker,
 }: Props) {
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const normPage = normalizePagePath(currentPagePath);
   const collections = manifest.collections ?? [];
 
-  // Require 5px pointer movement before starting drag so normal clicks never misfire
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: { distance: 5 },
     }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
-    })
+    }),
   );
 
   const pageMatchingCol = useMemo(
     () =>
       collections.find(
-        (c) => c.pagePath && normalizePagePath(c.pagePath) === normPage
+        (c) => c.pagePath && normalizePagePath(c.pagePath) === normPage,
       ),
-    [collections, normPage]
+    [collections, normPage],
   );
 
   const [expandedFile, setExpandedFile] = useState<string>("");
@@ -266,8 +298,18 @@ export function SidebarDrawer({
   >("all");
   const [mediaSearch, setMediaSearch] = useState("");
   const [selectedAsset, setSelectedAsset] = useState<string | null>(null);
+  const [lightboxAsset, setLightboxAsset] = useState<string | null>(null);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [mediaBanner, setMediaBanner] = useState("");
+
+  useEffect(() => {
+    if (!lightboxAsset) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxAsset(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [lightboxAsset]);
 
   useEffect(() => {
     if (!focusedItemKey) return;
@@ -276,13 +318,12 @@ export function SidebarDrawer({
       setSelectedAsset(focusedItemKey);
     }
 
-    // Wait a frame for tab switch / item expansion, then smoothly scroll item into view!
     const raf = requestAnimationFrame(() => {
       setTimeout(() => {
         const container = drawerBodyRef.current;
         if (!container) return;
         const el = container.querySelector(
-          `[data-sidebar-item="${CSS.escape(focusedItemKey)}"]`
+          `[data-sidebar-item="${CSS.escape(focusedItemKey)}"]`,
         );
         if (el && "scrollIntoView" in el) {
           (el as HTMLElement).scrollIntoView({
@@ -311,9 +352,9 @@ export function SidebarDrawer({
       new Set(
         Object.values(workingFiles)
           .filter((f) => f.deleted)
-          .map((f) => f.path)
+          .map((f) => f.path),
       ),
-    [workingFiles]
+    [workingFiles],
   );
 
   const allLiveMediaPaths = useMemo(
@@ -321,7 +362,7 @@ export function SidebarDrawer({
       Array.from(new Set([...mediaPaths, ...Object.keys(localImageDataUrls)]))
         .filter((p) => !deletedSet.has(p))
         .sort(),
-    [mediaPaths, localImageDataUrls, deletedSet]
+    [mediaPaths, localImageDataUrls, deletedSet],
   );
 
   function resolveThumbSrc(repoPath: string): string {
@@ -338,7 +379,7 @@ export function SidebarDrawer({
   async function handleDirectPhotoUpload(
     files: FileList | null,
     targetDir: string,
-    galleryOrderFile = "src/data/gallery.json"
+    galleryOrderFile = "src/data/gallery.json",
   ) {
     if (!files || files.length === 0) return;
     setUploadingMedia(true);
@@ -361,7 +402,6 @@ export function SidebarDrawer({
         origTotal += compressed.originalBytes;
         compTotal += compressed.compressedBytes;
 
-        // Avoid overwriting an existing photo with the same filename
         let fileName = compressed.fileName;
         let candidatePath = `${targetDir.replace(/\/$/, "")}/${fileName}`;
         if (existingSet.has(candidatePath)) {
@@ -380,17 +420,16 @@ export function SidebarDrawer({
         }
       }
 
-      // Append new gallery photos into gallery.json#images so they can be drag-reordered immediately
       if (isGallery && addedGalleryPublicUrls.length > 0) {
         const currentOrdered = getOrderedGalleryRepoPaths(
           workingFiles,
           mediaPaths,
           localImageDataUrls,
           targetDir,
-          galleryOrderFile
+          galleryOrderFile,
         ).map((p) => p.replace(/^public/, ""));
         const merged = Array.from(
-          new Set([...currentOrdered, ...addedGalleryPublicUrls])
+          new Set([...currentOrdered, ...addedGalleryPublicUrls]),
         );
         onEditKey(`${galleryOrderFile}#images`, merged);
       }
@@ -400,7 +439,7 @@ export function SidebarDrawer({
         onSelectItemKey(lastRepoPath);
       }
       setMediaBanner(
-        `Added ${files.length} photo(s) (${Math.round(origTotal / 1024)} KB → ${Math.round(compTotal / 1024)} KB)`
+        `Added ${files.length} photo(s) (${Math.round(origTotal / 1024)} KB → ${Math.round(compTotal / 1024)} KB)`,
       );
     } finally {
       setUploadingMedia(false);
@@ -410,14 +449,14 @@ export function SidebarDrawer({
   function deleteGalleryPhoto(
     repoPath: string,
     galleryDir = "public/assets/gallery",
-    orderFile = "src/data/gallery.json"
+    orderFile = "src/data/gallery.json",
   ) {
     const remainingPublicUrls = getOrderedGalleryRepoPaths(
       workingFiles,
       mediaPaths,
       localImageDataUrls,
       galleryDir,
-      orderFile
+      orderFile,
     )
       .filter((p) => p !== repoPath)
       .map((p) => p.replace(/^public/, ""));
@@ -428,7 +467,7 @@ export function SidebarDrawer({
   function renderFieldInput(
     field: ManifestField,
     val: any,
-    onChange: (nextVal: any) => void
+    onChange: (nextVal: any) => void,
   ) {
     if (field.type === "select") {
       return (
@@ -469,7 +508,7 @@ export function SidebarDrawer({
               onOpenImagePicker(
                 manifest.media?.imagesDir || "public/assets/images",
                 String(val ?? ""),
-                (picked) => onChange(picked)
+                (picked) => onChange(picked),
               )
             }
           >
@@ -496,10 +535,11 @@ export function SidebarDrawer({
               />
               <button
                 type="button"
-                className="btn btn-ghost btn-xs"
+                className="btn btn-ghost btn-xs icon-btn"
                 onClick={() => onChange(arr.filter((_, j) => j !== idx))}
+                aria-label="Remove paragraph"
               >
-                ✕
+                <RiCloseLine />
               </button>
             </div>
           ))}
@@ -508,7 +548,8 @@ export function SidebarDrawer({
             className="btn btn-secondary btn-xs"
             onClick={() => onChange([...arr, ""])}
           >
-            + Add Paragraph
+            <RiAddLine />
+            Add Paragraph
           </button>
         </div>
       );
@@ -518,7 +559,7 @@ export function SidebarDrawer({
         <ObsidianMarkdownEditor
           value={String(val ?? "")}
           onChange={(nextMd) => onChange(nextMd)}
-          minHeight={140}
+          minHeight={220}
         />
       );
     }
@@ -548,7 +589,8 @@ export function SidebarDrawer({
       col.extension || (col.type === "directory-markdown" ? ".md" : ".json");
     const entries = Object.values(workingFiles)
       .filter(
-        (f) => !f.deleted && f.path.startsWith(`${dir}/`) && f.path.endsWith(ext)
+        (f) =>
+          !f.deleted && f.path.startsWith(`${dir}/`) && f.path.endsWith(ext),
       )
       .sort((a, b) => a.path.localeCompare(b.path));
 
@@ -612,7 +654,7 @@ export function SidebarDrawer({
           serializeMarkdownWithFrontmatter({
             frontmatter: fm,
             body: "Write content here...",
-          })
+          }),
         );
       } else {
         const obj: Record<string, any> = {};
@@ -636,7 +678,8 @@ export function SidebarDrawer({
             className="btn btn-primary btn-sm"
             onClick={handleCreateItem}
           >
-            + Add {col.label.replace(/s$/, "")}
+            <RiAddLine />
+            Add {col.label.replace(/s$/, "")}
           </button>
         </div>
 
@@ -666,9 +709,9 @@ export function SidebarDrawer({
 
                 const title = String(
                   (col.titleField && dataObj[col.titleField]) ||
-                    file.path.split("/").pop()
+                    file.path.split("/").pop(),
                 );
-                const isOpen = expandedFile === file.path;
+                const isOpenItem = expandedFile === file.path;
 
                 return (
                   <SortableAccordionItem
@@ -676,26 +719,32 @@ export function SidebarDrawer({
                     id={file.path}
                     index={idx}
                     title={title}
-                    isOpen={isOpen}
+                    isOpen={isOpenItem}
                     sortable={Boolean(col.orderedByPrefix)}
-                    onToggle={() => setExpandedFile(isOpen ? "" : file.path)}
+                    onToggle={() =>
+                      setExpandedFile(isOpenItem ? "" : file.path)
+                    }
                   >
                     {(col.fields ?? []).map((field) => {
                       const fname = field.name!;
                       return (
                         <div key={fname} className="field">
                           <span className="field-label">{field.label}</span>
-                          {renderFieldInput(field, dataObj[fname], (nextVal) => {
-                            if (isMd) {
-                              const key =
-                                fname === "body"
-                                  ? `${file.path}#body`
-                                  : `${file.path}#frontmatter.${fname}`;
-                              onEditKey(key, nextVal);
-                            } else {
-                              onEditKey(`${file.path}#${fname}`, nextVal);
-                            }
-                          })}
+                          {renderFieldInput(
+                            field,
+                            dataObj[fname],
+                            (nextVal) => {
+                              if (isMd) {
+                                const key =
+                                  fname === "body"
+                                    ? `${file.path}#body`
+                                    : `${file.path}#frontmatter.${fname}`;
+                                onEditKey(key, nextVal);
+                              } else {
+                                onEditKey(`${file.path}#${fname}`, nextVal);
+                              }
+                            },
+                          )}
                         </div>
                       );
                     })}
@@ -709,6 +758,7 @@ export function SidebarDrawer({
                           }
                         }}
                       >
+                        <RiDeleteBinLine />
                         Delete Item
                       </button>
                     </div>
@@ -735,7 +785,7 @@ export function SidebarDrawer({
     function saveArray(nextItems: any[], autoSortByDate = false) {
       const finalItems = autoSortByDate
         ? [...nextItems].sort((a, b) =>
-            String(a.date || "9999").localeCompare(String(b.date || "9999"))
+            String(a.date || "9999").localeCompare(String(b.date || "9999")),
           )
         : nextItems;
       onUpdateFile(filePath, stringifyJsonPreservingStyle(finalItems, raw));
@@ -761,7 +811,8 @@ export function SidebarDrawer({
               saveArray([blank, ...items], false);
             }}
           >
-            + Add Date
+            <RiAddLine />
+            Add Date
           </button>
         </div>
 
@@ -780,14 +831,16 @@ export function SidebarDrawer({
                   return (
                     <label
                       key={fname}
-                      className={f.type === "boolean" ? "checkbox-row" : "field"}
+                      className={
+                        f.type === "boolean" ? "checkbox-row" : "field"
+                      }
                     >
                       <span className="field-label">{f.label}</span>
                       {renderFieldInput(f, item[fname], (nextVal) => {
                         const next = [...items];
                         const updatedRow = { ...next[idx] };
                         const othersUseExplicitDefault = items.some(
-                          (other, j) => j !== idx && other[fname] === nextVal
+                          (other, j) => j !== idx && other[fname] === nextVal,
                         );
                         if (
                           !f.required &&
@@ -812,6 +865,7 @@ export function SidebarDrawer({
                   className="btn btn-danger btn-xs"
                   onClick={() => saveArray(items.filter((_, j) => j !== idx))}
                 >
+                  <RiDeleteBinLine />
                   Remove
                 </button>
               </div>
@@ -830,7 +884,7 @@ export function SidebarDrawer({
       mediaPaths,
       localImageDataUrls,
       dir,
-      orderFile
+      orderFile,
     );
 
     function handleGalleryDragEnd(event: DragEndEvent) {
@@ -849,10 +903,11 @@ export function SidebarDrawer({
       <div className="stack-sm">
         <div className="list-row">
           <span className="muted small">
-            {galleryPaths.length} photos • Drag tiles to reorder
+            {galleryPaths.length} photos • Drag tiles
           </span>
           <label className="btn btn-primary btn-sm upload-btn">
-            {uploadingMedia ? "Optimizing..." : "+ Upload"}
+            <RiUpload2Line />
+            {uploadingMedia ? "Optimizing..." : "Upload"}
             <input
               type="file"
               accept="image/*"
@@ -874,10 +929,7 @@ export function SidebarDrawer({
           collisionDetection={closestCenter}
           onDragEnd={handleGalleryDragEnd}
         >
-          <SortableContext
-            items={galleryPaths}
-            strategy={rectSortingStrategy}
-          >
+          <SortableContext items={galleryPaths} strategy={rectSortingStrategy}>
             <div className="sidebar-gallery-grid">
               {galleryPaths.map((p, idx) => (
                 <SortableGalleryTile
@@ -927,10 +979,7 @@ export function SidebarDrawer({
       ) {
         return false;
       }
-      if (
-        mediaSearch &&
-        !p.toLowerCase().includes(mediaSearch.toLowerCase())
-      ) {
+      if (mediaSearch && !p.toLowerCase().includes(mediaSearch.toLowerCase())) {
         return false;
       }
       return true;
@@ -948,8 +997,38 @@ export function SidebarDrawer({
     return refs;
   }, [selectedAsset, workingFiles]);
 
+  if (!isOpen) {
+    return (
+      <button
+        type="button"
+        className="collapsed-panel-rail collapsed-panel-rail--left"
+        onClick={onToggleOpen}
+        title="Expand Site Panel"
+        aria-label="Expand Site Panel"
+      >
+        <span className="collapsed-rail-icon">
+          <RiArrowRightDoubleLine />
+        </span>
+        <span className="collapsed-rail-label">Site Panel</span>
+      </button>
+    );
+  }
+
   return (
-    <aside className="left-drawer">
+    <aside className="left-drawer" style={{ width }}>
+      <div className="panel-header">
+        <strong>Site Panel</strong>
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs icon-btn"
+          onClick={onToggleOpen}
+          title="Collapse Site Panel"
+          aria-label="Collapse Site Panel"
+        >
+          <RiArrowLeftDoubleLine />
+        </button>
+      </div>
+
       <div className="drawer-tabs drawer-tabs-4">
         <button
           className={activeTab === "settings" ? "active" : ""}
@@ -977,15 +1056,18 @@ export function SidebarDrawer({
         </button>
       </div>
 
-      <div ref={drawerBodyRef} className="drawer-body">
+      <div
+        ref={drawerBodyRef}
+        className={`drawer-body${activeTab === "media" ? " drawer-body--media" : ""}`}
+      >
         {activeTab === "settings" && (
           <div className="stack-md">
-            <div className="helper-callout">
-              <strong>Page copy &amp; photos:</strong> Click directly on any
-              heading, paragraph, price, or image in the preview to edit inline.
-              <br />
-              <strong>Site-wide settings:</strong> Configure school-wide values
-              below.
+            <div className="muted">
+              Click directly on any heading, paragraph, price, or image in the
+              preview to edit inline. Dynamic collections (such as lists of
+              special text or photo galleries) can be controlled in the{" "}
+              <em>Lists</em> tab. Use the options below to configure site-wide
+              settings.
             </div>
 
             {manifest.globals &&
@@ -1005,7 +1087,7 @@ export function SidebarDrawer({
                         <label key={editKey} className="field">
                           <span className="field-label">{field.label}</span>
                           {renderFieldInput(field, curVal, (nextVal) =>
-                            onEditKey(editKey, nextVal)
+                            onEditKey(editKey, nextVal),
                           )}
                         </label>
                       );
@@ -1018,11 +1100,12 @@ export function SidebarDrawer({
 
         {activeTab === "collections" && (
           <div className="stack-sm">
-            <div className="helper-callout">
-              Edit existing text &amp; photos directly on the page. Use{" "}
-              <strong>Lists</strong> here to <strong>add</strong>,{" "}
-              <strong>remove</strong>, or <strong>drag-and-drop reorder</strong>{" "}
-              items.
+            <div className="muted">
+              Lists are dynamic collections that can affect multiple pages
+              throughout the website and act as a mini database. Editing the
+              content here or in one page affects all pages that use the same
+              data. Use the actions below to <em>add</em>, <em>remove</em>, or{" "}
+              <em>drag-and-drop</em> to reorder the items.
             </div>
 
             {collections.length > 0 && (
@@ -1039,7 +1122,6 @@ export function SidebarDrawer({
                       onClick={() => onSelectCollection(c.id)}
                     >
                       <span>{c.label}</span>
-                      {isOnPage && <span className="on-page-dot">On page</span>}
                     </button>
                   );
                 })}
@@ -1049,14 +1131,12 @@ export function SidebarDrawer({
             {activeCollection && (
               <>
                 <div className="sort-info-box">
-                  <div>
-                    <strong>{activeCollection.label}</strong>
-                    {activeCollection.sortDescription && (
-                      <div className="muted tiny">
-                        ↕ {activeCollection.sortDescription}
-                      </div>
-                    )}
-                  </div>
+                  {activeCollection.sortDescription && (
+                    <div className="muted tiny">
+                      {activeCollection.sortDescription}
+                    </div>
+                  )}
+
                   {activeCollection.pagePath &&
                     normalizePagePath(activeCollection.pagePath) !==
                       normPage && (
@@ -1067,7 +1147,8 @@ export function SidebarDrawer({
                           onNavigatePage(activeCollection.pagePath!)
                         }
                       >
-                        Go to page →
+                        Go to page
+                        <RiArrowRightLine />
                       </button>
                     )}
                 </div>
@@ -1087,151 +1168,171 @@ export function SidebarDrawer({
         )}
 
         {activeTab === "media" && (
-          <div className="stack-sm">
-            <div className="list-row" style={{ padding: 0 }}>
-              <strong>Photos &amp; Assets ({filteredMedia.length})</strong>
-              <label className="btn btn-primary btn-xs upload-btn">
-                {uploadingMedia ? "Optimizing..." : "+ Upload"}
-                <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  hidden
-                  onChange={(e) =>
-                    handleDirectPhotoUpload(
-                      e.target.files,
-                      mediaFolder === "gallery"
-                        ? manifest.media?.galleryDir || "public/assets/gallery"
-                        : manifest.media?.imagesDir || "public/assets/images"
-                    )
-                  }
-                />
-              </label>
-            </div>
-
-            <div className="segmented" style={{ width: "100%" }}>
-              {(
-                [
-                  ["all", "All"],
-                  ["images", "Images"],
-                  ["gallery", "Gallery"],
-                  ["other", "Other"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  style={{ flex: 1 }}
-                  className={mediaFolder === key ? "active" : ""}
-                  onClick={() => setMediaFolder(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <input
-              className="input input-sm"
-              placeholder="Search filenames..."
-              value={mediaSearch}
-              onChange={(e) => setMediaSearch(e.target.value)}
-            />
-
-            {mediaBanner && (
-              <div className="banner banner-success small">{mediaBanner}</div>
-            )}
-
-            {selectedAsset && !deletedSet.has(selectedAsset) && (
-              <div className="asset-inspector-card">
-                <div className="list-row" style={{ padding: 0 }}>
-                  <strong className="small">
-                    {selectedAsset.split("/").pop()}
-                  </strong>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => setSelectedAsset(null)}
-                  >
-                    ✕
-                  </button>
-                </div>
-                <img
-                  src={resolveThumbSrc(selectedAsset)}
-                  alt={selectedAsset}
-                  className="asset-inspector-preview"
-                />
-                <code className="tiny" style={{ wordBreak: "break-all" }}>
-                  {selectedAsset.replace(/^public/, "")}
-                </code>
-                <div className="muted tiny">
-                  {selectedAssetRefs.length > 0
-                    ? `Used in: ${selectedAssetRefs.map((r) => r.split("/").pop()).join(", ")}`
-                    : selectedAsset.includes("/gallery/")
-                      ? "Displayed on /gallery"
-                      : "Not referenced in data files"}
-                </div>
-                <div className="field-row">
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-xs"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(
-                        selectedAsset.replace(/^public/, "")
-                      );
-                      setMediaBanner("Copied asset URL path to clipboard.");
-                    }}
-                  >
-                    Copy Path
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-xs"
-                    onClick={() => {
-                      if (
-                        selectedAssetRefs.length > 0 &&
-                        !selectedAsset.includes("/gallery/") &&
-                        !confirm(
-                          `This image is currently referenced in ${selectedAssetRefs.join(", ")}. Delete anyway?`
-                        )
-                      ) {
-                        return;
-                      }
-                      if (
-                        (selectedAssetRefs.length === 0 ||
-                          selectedAsset.includes("/gallery/")) &&
-                        !confirm(`Delete ${selectedAsset.split("/").pop()}?`)
-                      ) {
-                        return;
-                      }
-                      if (selectedAsset.includes("/gallery/")) {
-                        deleteGalleryPhoto(selectedAsset);
-                      } else {
-                        onDeleteFile(selectedAsset);
-                      }
-                      setSelectedAsset(null);
-                    }}
-                  >
-                    Delete
-                  </button>
-                </div>
+          <div className="media-tab-layout">
+            <div className="media-pinned-top">
+              <div className="list-row" style={{ padding: 0 }}>
+                <strong>Photos &amp; Assets ({filteredMedia.length})</strong>
+                <label className="btn btn-primary btn-xs upload-btn">
+                  <RiUpload2Line />
+                  {uploadingMedia ? "Optimizing..." : "Upload"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    hidden
+                    onChange={(e) =>
+                      handleDirectPhotoUpload(
+                        e.target.files,
+                        mediaFolder === "gallery"
+                          ? manifest.media?.galleryDir ||
+                              "public/assets/gallery"
+                          : manifest.media?.imagesDir || "public/assets/images",
+                      )
+                    }
+                  />
+                </label>
               </div>
-            )}
 
-            <div className="sidebar-gallery-grid">
-              {filteredMedia.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  data-sidebar-item={p}
-                  className={`sidebar-media-btn${selectedAsset === p ? " highlighted" : ""}`}
-                  onClick={() => setSelectedAsset(p)}
-                  title={p.replace(/^public/, "")}
-                >
-                  <img src={resolveThumbSrc(p)} alt={p} loading="lazy" />
-                  <span className="sidebar-media-name">
-                    {p.split("/").pop()}
-                  </span>
-                </button>
-              ))}
+              <div className="segmented segmented-full segmented-4">
+                {(
+                  [
+                    ["all", "All"],
+                    ["images", "Images"],
+                    ["gallery", "Gallery"],
+                    ["other", "Other"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={mediaFolder === key ? "active" : ""}
+                    onClick={() => setMediaFolder(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                className="input input-sm"
+                placeholder="Search filenames..."
+                value={mediaSearch}
+                onChange={(e) => setMediaSearch(e.target.value)}
+              />
+
+              {mediaBanner && (
+                <div className="banner banner-success small" style={{ marginBottom: 0 }}>
+                  {mediaBanner}
+                </div>
+              )}
+
+              {selectedAsset && !deletedSet.has(selectedAsset) && (
+                <div className="asset-inspector-card">
+                  <div className="list-row" style={{ padding: 0 }}>
+                    <strong className="small asset-title-truncate">
+                      {selectedAsset.split("/").pop()}
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs icon-btn"
+                      onClick={() => setSelectedAsset(null)}
+                      aria-label="Close inspector"
+                    >
+                      <RiCloseLine />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="asset-preview-trigger"
+                    onClick={() => setLightboxAsset(selectedAsset)}
+                    title="Click to view full size"
+                  >
+                    <img
+                      src={resolveThumbSrc(selectedAsset)}
+                      alt={selectedAsset}
+                      className="asset-inspector-preview"
+                    />
+                    <span className="asset-preview-expand-badge">
+                      <RiExpandDiagonalLine />
+                    </span>
+                  </button>
+                  <code className="tiny" style={{ wordBreak: "break-all" }}>
+                    {selectedAsset.replace(/^public/, "")}
+                  </code>
+                  <div className="muted tiny">
+                    {selectedAssetRefs.length > 0
+                      ? `Used in: ${selectedAssetRefs.map((r) => r.split("/").pop()).join(", ")}`
+                      : selectedAsset.includes("/gallery/")
+                        ? "Displayed on /gallery"
+                        : "Not referenced in data files"}
+                  </div>
+                  <div className="field-row">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(
+                          selectedAsset.replace(/^public/, ""),
+                        );
+                        setMediaBanner("Copied asset URL path to clipboard.");
+                      }}
+                    >
+                      <RiFileCopyLine />
+                      Copy Path
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-xs"
+                      onClick={() => {
+                        if (
+                          selectedAssetRefs.length > 0 &&
+                          !selectedAsset.includes("/gallery/") &&
+                          !confirm(
+                            `This image is currently referenced in ${selectedAssetRefs.join(", ")}. Delete anyway?`,
+                          )
+                        ) {
+                          return;
+                        }
+                        if (
+                          (selectedAssetRefs.length === 0 ||
+                            selectedAsset.includes("/gallery/")) &&
+                          !confirm(`Delete ${selectedAsset.split("/").pop()}?`)
+                        ) {
+                          return;
+                        }
+                        if (selectedAsset.includes("/gallery/")) {
+                          deleteGalleryPhoto(selectedAsset);
+                        } else {
+                          onDeleteFile(selectedAsset);
+                        }
+                        setSelectedAsset(null);
+                      }}
+                    >
+                      <RiDeleteBinLine />
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="media-scroll-list">
+              <div className="sidebar-gallery-grid">
+                {filteredMedia.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    data-sidebar-item={p}
+                    className={`sidebar-media-btn${selectedAsset === p ? " highlighted" : ""}`}
+                    onClick={() => setSelectedAsset(p)}
+                    title={p.replace(/^public/, "")}
+                  >
+                    <img src={resolveThumbSrc(p)} alt={p} loading="lazy" />
+                    <span className="sidebar-media-name">
+                      {p.split("/").pop()}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -1239,35 +1340,65 @@ export function SidebarDrawer({
         {activeTab === "changes" && (
           <div className="stack-sm">
             {changedFiles.length === 0 ? (
-              <p className="muted small">
+              <span className="muted">
                 No unsaved browser edits yet. Click any text or image on the
                 canvas, manage a list, or ask the AI assistant!
-              </p>
+              </span>
             ) : (
               changedFiles.map((cf) => {
                 const before = baseFiles[cf.path]?.content || "";
                 const after = cf.deleted ? "" : cf.content;
                 const isBin = cf.encoding === "base64";
-                const diffLines = isBin ? [] : buildSimpleLineDiff(before, after);
+                const diffLines = isBin
+                  ? []
+                  : buildSimpleLineDiff(before, after);
+
+                const canEditInCode = Boolean(
+                  isAdmin && onOpenCodeFile && !cf.deleted && !isBin,
+                );
 
                 return (
                   <div key={cf.path} className="diff-card">
                     <div className="diff-card-header">
-                      <code title={cf.path}>{cf.path}</code>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        onClick={() => onRevertFile(cf.path)}
-                      >
-                        Revert
-                      </button>
+                      {canEditInCode ? (
+                        <button
+                          type="button"
+                          className="diff-file-link"
+                          onClick={() => onOpenCodeFile!(cf.path)}
+                          title={`Open ${cf.path} in Code Editor`}
+                        >
+                          <code>{cf.path}</code>
+                        </button>
+                      ) : (
+                        <code title={cf.path}>{cf.path}</code>
+                      )}
+                      <div className="diff-card-actions">
+                        {canEditInCode && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => onOpenCodeFile!(cf.path)}
+                            title={`Edit ${cf.path} directly`}
+                          >
+                            <RiCodeSSlashLine />
+                            Edit
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => onRevertFile(cf.path)}
+                        >
+                          Revert
+                        </button>
+                      </div>
                     </div>
                     {cf.deleted ? (
                       <div className="diff-line diff-del">File deleted</div>
                     ) : isBin ? (
                       <div className="diff-line diff-add">
                         Optimized image (
-                        {Math.round(((cf.content.length * 3) / 4) / 1024)} KB)
+                        {Math.round((cf.content.length * 3) / 4 / 1024)} KB)
                       </div>
                     ) : (
                       <pre className="diff-pre">
@@ -1299,6 +1430,55 @@ export function SidebarDrawer({
           </div>
         )}
       </div>
+
+      {lightboxAsset && !deletedSet.has(lightboxAsset) && (
+        <div
+          className="modal-backdrop media-lightbox-backdrop"
+          onClick={() => setLightboxAsset(null)}
+        >
+          <div
+            className="media-lightbox-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="media-lightbox-header">
+              <div className="media-lightbox-title">
+                <strong>{lightboxAsset.split("/").pop()}</strong>
+                <code className="muted tiny">
+                  {lightboxAsset.replace(/^public/, "")}
+                </code>
+              </div>
+              <div className="field-row">
+                {!localImageDataUrls[lightboxAsset] && (
+                  <a
+                    className="btn btn-secondary btn-xs"
+                    href={resolveThumbSrc(lightboxAsset)}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open in New Tab
+                    <RiExternalLinkLine />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs icon-btn"
+                  onClick={() => setLightboxAsset(null)}
+                  aria-label="Close preview"
+                >
+                  <RiCloseLine />
+                </button>
+              </div>
+            </div>
+            <div className="media-lightbox-stage">
+              <img
+                src={resolveThumbSrc(lightboxAsset)}
+                alt={lightboxAsset}
+                className="media-lightbox-img"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

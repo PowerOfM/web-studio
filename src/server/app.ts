@@ -1,12 +1,21 @@
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type {
+  AiLogStatus,
+  CreateAiSessionLogRequest,
+  LlmModelConfig,
+  LlmProviderPreset,
+  LlmSettingsPublic,
   SaveDraftRequest,
+  SaveLlmSettingsRequest,
   SessionPayload,
   SiteRecord,
   SiteWithPermission,
 } from "../shared/types";
 import {
+  decryptSecret,
+  encryptSecret,
+  maskApiKey,
   signSessionJwt,
   verifyGoogleIdToken,
   verifySessionJwt,
@@ -26,10 +35,6 @@ export interface AppBindings {
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   GITHUB_PAT?: string;
-  LLM_BASE_URL?: string;
-  LLM_API_KEY?: string;
-  LLM_DEFAULT_MODEL?: string;
-  LLM_ALLOWED_MODELS?: string;
   DEV_BYPASS_AUTH?: string;
 }
 
@@ -44,7 +49,7 @@ export interface CreateAppOptions {
   getRepoProvider?: (site: SiteRecord, env: AppBindings) => RepoProvider;
 }
 
-const SESSION_COOKIE = "we_session";
+const SESSION_COOKIE = "ws_session";
 
 function getSessionSecret(env: AppBindings): string {
   if (env.SESSION_SECRET && env.SESSION_SECRET.length >= 16) {
@@ -56,21 +61,193 @@ function getSessionSecret(env: AppBindings): string {
   throw new Error("SESSION_SECRET environment variable must be configured");
 }
 
-function parseAllowedModels(env: AppBindings): {
+const LLM_SETTINGS_KEY = "llm_config";
+
+const DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS = 128000;
+const DEFAULT_MODEL_MAX_STEPS = 25;
+const DEFAULT_MODEL_PRUNING_ENABLED = true;
+const DEFAULT_MODEL_MAX_READ_FILE_CHARS = 24000;
+const DEFAULT_MODEL_MAX_TOTAL_READ_CHARS_IN_TURN = 200000;
+
+function clampInt(
+  val: unknown,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function normalizeModelConfig(
+  raw: Partial<LlmModelConfig> & { id: string }
+): LlmModelConfig {
+  const id = String(raw.id || "").trim();
+  const label =
+    typeof raw.label === "string" && raw.label.trim()
+      ? raw.label.trim().slice(0, 80)
+      : undefined;
+  return {
+    id,
+    ...(label ? { label } : {}),
+    contextWindowTokens: clampInt(
+      raw.contextWindowTokens,
+      DEFAULT_MODEL_CONTEXT_WINDOW_TOKENS,
+      4096,
+      2000000
+    ),
+    maxSteps: clampInt(raw.maxSteps, DEFAULT_MODEL_MAX_STEPS, 1, 100),
+    pruningEnabled:
+      typeof raw.pruningEnabled === "boolean"
+        ? raw.pruningEnabled
+        : DEFAULT_MODEL_PRUNING_ENABLED,
+    maxReadFileChars: clampInt(
+      raw.maxReadFileChars,
+      DEFAULT_MODEL_MAX_READ_FILE_CHARS,
+      1000,
+      500000
+    ),
+    maxTotalReadCharsInTurn: clampInt(
+      raw.maxTotalReadCharsInTurn,
+      DEFAULT_MODEL_MAX_TOTAL_READ_CHARS_IN_TURN,
+      4000,
+      2000000
+    ),
+  };
+}
+
+function normalizeModelConfigsList(
+  defaultModel: string,
+  rawModelConfigs?: unknown,
+  rawAllowedModels?: unknown
+): LlmModelConfig[] {
+  const result: LlmModelConfig[] = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(rawModelConfigs) && rawModelConfigs.length > 0) {
+    for (const item of rawModelConfigs) {
+      if (!item || typeof item !== "object") continue;
+      const id = String((item as any).id || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      result.push(normalizeModelConfig({ ...(item as any), id }));
+    }
+  } else if (Array.isArray(rawAllowedModels)) {
+    for (const item of rawAllowedModels) {
+      const id = String(item || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      result.push(normalizeModelConfig({ id }));
+    }
+  }
+
+  const cleanDefault = defaultModel.trim();
+  if (cleanDefault && !seen.has(cleanDefault)) {
+    result.unshift(normalizeModelConfig({ id: cleanDefault }));
+  }
+
+  return result;
+}
+
+interface StoredLlmConfig {
+  providerPreset?: LlmProviderPreset;
+  baseUrl?: string;
+  encryptedApiKey?: string;
+  apiKeyHint?: string;
+  defaultModel?: string;
+  allowedModels?: string[];
+  modelConfigs?: LlmModelConfig[];
+}
+
+interface ResolvedLlmConfig {
+  providerPreset: LlmProviderPreset;
+  baseUrl: string;
+  apiKey: string;
+  apiKeyHint: string;
   defaultModel: string;
   allowedModels: string[];
-} {
-  const defaultModel =
-    env.LLM_DEFAULT_MODEL?.trim() ||
-    "accounts/fireworks/models/deepseek-v3";
-  const list = (env.LLM_ALLOWED_MODELS || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (!list.includes(defaultModel)) {
-    list.unshift(defaultModel);
+  modelConfigs: LlmModelConfig[];
+  source: "db" | "none";
+}
+
+function inferProviderPreset(baseUrl: string): LlmProviderPreset {
+  const lower = baseUrl.toLowerCase();
+  if (lower.includes("fireworks.ai")) return "fireworks";
+  if (lower.includes("ai-gateway.vercel.sh")) return "vercel-ai-gateway";
+  if (lower.includes("openrouter.ai")) return "openrouter";
+  if (lower.includes("api.openai.com")) return "openai";
+  return "custom";
+}
+
+async function resolveLlmRuntimeConfig(
+  db: EditorDatabase,
+  env: AppBindings
+): Promise<ResolvedLlmConfig> {
+  const rawStored = await db.getSetting(LLM_SETTINGS_KEY);
+  let stored: StoredLlmConfig | null = null;
+  if (rawStored) {
+    try {
+      stored = JSON.parse(rawStored) as StoredLlmConfig;
+    } catch {
+      stored = null;
+    }
   }
-  return { defaultModel, allowedModels: list };
+
+  const baseUrl = (
+    stored?.baseUrl?.trim() || "https://api.fireworks.ai/inference/v1"
+  ).replace(/\/+$/, "");
+  const providerPreset = stored?.providerPreset || inferProviderPreset(baseUrl);
+  const defaultModel =
+    stored?.defaultModel?.trim() || "accounts/fireworks/models/deepseek-v3";
+
+  const modelConfigs = normalizeModelConfigsList(
+    defaultModel,
+    stored?.modelConfigs,
+    stored?.allowedModels
+  );
+  const allowedModels = modelConfigs.map((m) => m.id);
+
+  let apiKey = "";
+  let apiKeyHint = "";
+  let source: "db" | "none" = stored ? "db" : "none";
+
+  if (stored?.encryptedApiKey) {
+    try {
+      apiKey = await decryptSecret(
+        stored.encryptedApiKey,
+        getSessionSecret(env)
+      );
+      apiKeyHint = stored.apiKeyHint || maskApiKey(apiKey);
+      source = "db";
+    } catch {
+      // If SESSION_SECRET rotated and decryption fails, treat key as unset until re-saved
+    }
+  }
+
+  return {
+    providerPreset,
+    baseUrl,
+    apiKey,
+    apiKeyHint,
+    defaultModel,
+    allowedModels,
+    modelConfigs,
+    source,
+  };
+}
+
+function toPublicLlmSettings(cfg: ResolvedLlmConfig): LlmSettingsPublic {
+  return {
+    providerPreset: cfg.providerPreset,
+    baseUrl: cfg.baseUrl,
+    defaultModel: cfg.defaultModel,
+    allowedModels: cfg.allowedModels,
+    modelConfigs: cfg.modelConfigs,
+    hasApiKey: Boolean(cfg.apiKey),
+    apiKeyHint: cfg.apiKeyHint,
+    source: cfg.source,
+  };
 }
 
 export function createApiApp(options?: CreateAppOptions) {
@@ -309,11 +486,15 @@ export function createApiApp(options?: CreateAppOptions) {
     try {
       const provider = c.get("repoProvider")(siteOrRes);
       const snapshot = await provider.loadWorkspace(siteOrRes);
-      const llmConfig = parseAllowedModels(c.env);
+      const llmCfg = await resolveLlmRuntimeConfig(c.get("db"), c.env);
       return c.json({
         site: siteOrRes,
         ...snapshot,
-        llmConfig,
+        llmConfig: {
+          defaultModel: llmCfg.defaultModel,
+          allowedModels: llmCfg.allowedModels,
+          modelConfigs: llmCfg.modelConfigs,
+        },
       });
     } catch (err: any) {
       return c.json(
@@ -408,33 +589,28 @@ export function createApiApp(options?: CreateAppOptions) {
     const siteOrRes = await resolveAuthorizedSite(c);
     if (siteOrRes instanceof Response) return siteOrRes;
 
-    const apiKey = c.env.LLM_API_KEY;
-    const baseUrl = (
-      c.env.LLM_BASE_URL || "https://api.fireworks.ai/inference/v1"
-    ).replace(/\/+$/, "");
-
-    if (!apiKey) {
+    const llmCfg = await resolveLlmRuntimeConfig(c.get("db"), c.env);
+    if (!llmCfg.apiKey) {
       return c.json(
         {
           error:
-            "LLM_API_KEY is not configured on the server. Add your Fireworks.ai, Vercel AI Gateway, or OpenRouter key to environment secrets.",
+            "LLM API key is not configured. Open Admin Console → AI Settings to add your provider and API key.",
         },
         503
       );
     }
 
     const body = await c.req.json<Record<string, any>>();
-    const { defaultModel, allowedModels } = parseAllowedModels(c.env);
-    const requestedModel = String(body.model || defaultModel);
-    const model = allowedModels.includes(requestedModel)
+    const requestedModel = String(body.model || llmCfg.defaultModel);
+    const model = llmCfg.allowedModels.includes(requestedModel)
       ? requestedModel
-      : defaultModel;
+      : llmCfg.defaultModel;
 
-    const upstreamRes = await fetch(`${baseUrl}/chat/completions`, {
+    const upstreamRes = await fetch(`${llmCfg.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${llmCfg.apiKey}`,
       },
       body: JSON.stringify({
         model,
@@ -447,6 +623,24 @@ export function createApiApp(options?: CreateAppOptions) {
       }),
     });
 
+    if (!upstreamRes.ok) {
+      const errText = await upstreamRes.text();
+      let upstreamMsg = errText;
+      try {
+        const parsed = JSON.parse(errText);
+        upstreamMsg =
+          parsed?.error?.message || parsed?.error || parsed?.message || errText;
+      } catch {
+        // keep raw text
+      }
+      return c.json(
+        {
+          error: `[${model}] ${upstreamMsg}`,
+        },
+        upstreamRes.status as any
+      );
+    }
+
     return new Response(upstreamRes.body, {
       status: upstreamRes.status,
       headers: {
@@ -458,16 +652,189 @@ export function createApiApp(options?: CreateAppOptions) {
     });
   });
 
+  // Record an AI Assistant session turn (tool trace, timing, stuck/error diagnostics)
+  app.post("/sites/:siteId/ai/logs", async (c) => {
+    const siteOrRes = await resolveAuthorizedSite(c);
+    if (siteOrRes instanceof Response) return siteOrRes;
+
+    try {
+      const body = await c.req.json<CreateAiSessionLogRequest>();
+      const session = c.get("session");
+      const db = c.get("db");
+      const log = await db.insertAiSessionLog({
+        siteId: siteOrRes.id,
+        siteName: siteOrRes.name,
+        userId: session.sub,
+        userEmail: session.email,
+        model: String(body.model || "").slice(0, 180),
+        pagePath: String(body.pagePath || "/").slice(0, 200),
+        prompt: String(body.prompt || "").slice(0, 4000),
+        status: body.status || "completed",
+        stepsCount: Number(body.stepsCount || 0),
+        toolCallsCount: Number(body.toolCallsCount || 0),
+        promptTokens: Number(body.promptTokens || 0),
+        completionTokens: Number(body.completionTokens || 0),
+        durationMs: Number(body.durationMs || 0),
+        modifiedPaths: Array.isArray(body.modifiedPaths)
+          ? body.modifiedPaths.slice(0, 100)
+          : [],
+        replyPreview: String(body.replyPreview || "").slice(0, 1500),
+        errorMessage: String(body.errorMessage || "").slice(0, 1000),
+        events: Array.isArray(body.events) ? body.events.slice(0, 200) : [],
+      });
+      return c.json({ id: log.id });
+    } catch (err: any) {
+      return c.json({ error: err?.message || "Failed to store AI log" }, 400);
+    }
+  });
+
   // --- Admin Routes (/api/admin/*) ---
 
   app.get("/admin/overview", async (c) => {
     const db = c.get("db");
-    const [users, sites, siteAccess] = await Promise.all([
+    const [users, sites, siteAccess, llmCfg] = await Promise.all([
       db.listUsers(),
       db.listSites(),
       db.listSiteAccess(),
+      resolveLlmRuntimeConfig(db, c.env),
     ]);
-    return c.json({ users, sites, siteAccess });
+    return c.json({
+      users,
+      sites,
+      siteAccess,
+      llmSettings: toPublicLlmSettings(llmCfg),
+    });
+  });
+
+  app.post("/admin/llm-settings", async (c) => {
+    const body = await c.req.json<SaveLlmSettingsRequest>();
+    const baseUrl = String(body.baseUrl || "").trim().replace(/\/+$/, "");
+    const defaultModel = String(body.defaultModel || "").trim();
+
+    if (!baseUrl || !/^https?:\/\/.+/.test(baseUrl)) {
+      return c.json(
+        { error: "A valid provider Base URL (https://...) is required" },
+        400
+      );
+    }
+    if (!defaultModel) {
+      return c.json({ error: "Default model ID is required" }, 400);
+    }
+
+    const db = c.get("db");
+    const prevRaw = await db.getSetting(LLM_SETTINGS_KEY);
+    let prev: StoredLlmConfig = {};
+    if (prevRaw) {
+      try {
+        prev = JSON.parse(prevRaw);
+      } catch {
+        prev = {};
+      }
+    }
+
+    const modelConfigs = normalizeModelConfigsList(
+      defaultModel,
+      body.modelConfigs,
+      body.allowedModels
+    );
+    const allowedModels = modelConfigs.map((m) => m.id);
+
+    let encryptedApiKey = prev.encryptedApiKey;
+    let apiKeyHint = prev.apiKeyHint;
+
+    if (body.clearApiKey) {
+      encryptedApiKey = undefined;
+      apiKeyHint = undefined;
+    } else if (body.apiKey && body.apiKey.trim()) {
+      const cleanKey = body.apiKey.trim();
+      encryptedApiKey = await encryptSecret(cleanKey, getSessionSecret(c.env));
+      apiKeyHint = maskApiKey(cleanKey);
+    }
+
+    const nextStored: StoredLlmConfig = {
+      providerPreset: body.providerPreset || inferProviderPreset(baseUrl),
+      baseUrl,
+      encryptedApiKey,
+      apiKeyHint,
+      defaultModel,
+      allowedModels,
+      modelConfigs,
+    };
+
+    await db.setSetting(LLM_SETTINGS_KEY, JSON.stringify(nextStored));
+    const resolved = await resolveLlmRuntimeConfig(db, c.env);
+    return c.json({ llmSettings: toPublicLlmSettings(resolved) });
+  });
+
+  app.post("/admin/llm-settings/test", async (c) => {
+    const body = await c.req
+      .json<Partial<SaveLlmSettingsRequest>>()
+      .catch((): Partial<SaveLlmSettingsRequest> => ({}));
+    const saved = await resolveLlmRuntimeConfig(c.get("db"), c.env);
+
+    const baseUrl = (body.baseUrl?.trim() || saved.baseUrl).replace(/\/+$/, "");
+    const model = body.defaultModel?.trim() || saved.defaultModel;
+    const apiKey = body.apiKey?.trim() || saved.apiKey;
+
+    if (!baseUrl || !model) {
+      return c.json(
+        { ok: false, error: "Provider Base URL and Default Model are required" },
+        400
+      );
+    }
+    if (!apiKey) {
+      return c.json(
+        { ok: false, error: "No API key provided or saved yet" },
+        400
+      );
+    }
+
+    const started = Date.now();
+    try {
+      const upstream = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "Reply with the word OK." }],
+          max_tokens: 16,
+          temperature: 0,
+          stream: false,
+        }),
+      });
+      const latencyMs = Date.now() - started;
+      const text = await upstream.text();
+      let parsed: any = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch {
+        parsed = null;
+      }
+
+      if (!upstream.ok) {
+        const msg =
+          parsed?.error?.message ||
+          parsed?.error ||
+          parsed?.message ||
+          text.slice(0, 220) ||
+          `HTTP ${upstream.status}`;
+        return c.json({ ok: false, latencyMs, error: String(msg) });
+      }
+
+      const reply = String(
+        parsed?.choices?.[0]?.message?.content ?? "Connected"
+      ).trim();
+      return c.json({ ok: true, model, latencyMs, reply });
+    } catch (err: any) {
+      return c.json({
+        ok: false,
+        latencyMs: Date.now() - started,
+        error: err?.message || "Network error contacting LLM provider",
+      });
+    }
   });
 
   app.post("/admin/users", async (c) => {
@@ -546,6 +913,23 @@ export function createApiApp(options?: CreateAppOptions) {
   app.delete("/admin/access/:siteId/:userId", async (c) => {
     const db = c.get("db");
     await db.removeSiteAccess(c.req.param("userId"), c.req.param("siteId"));
+    return c.json({ ok: true });
+  });
+
+  app.get("/admin/ai-logs", async (c) => {
+    const db = c.get("db");
+    const siteId = c.req.query("siteId") || undefined;
+    const status = (c.req.query("status") || undefined) as
+      | AiLogStatus
+      | undefined;
+    const limit = Number(c.req.query("limit") || "100");
+    const logs = await db.listAiSessionLogs({ siteId, status, limit });
+    return c.json({ logs });
+  });
+
+  app.delete("/admin/ai-logs", async (c) => {
+    const db = c.get("db");
+    await db.clearAiSessionLogs();
     return c.json({ ok: true });
   });
 

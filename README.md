@@ -1,4 +1,4 @@
-# Web Editor Studio
+# Web Studio
 
 A zero-always-on-server visual WYSIWYG & AI co-editor for GitHub-hosted static websites (Astro, Eleventy, Next.js, plain HTML). Hosted as a static SPA + lightweight Hono edge functions on **Cloudflare Pages + D1 (SQLite)**.
 
@@ -14,7 +14,7 @@ A zero-always-on-server visual WYSIWYG & AI co-editor for GitHub-hosted static w
 
 ## Local Development Quickstart
 
-1. Copy `.dev.vars.example` to `.dev.vars` and add your LLM key (e.g. Fireworks.ai or Vercel AI Gateway):
+1. Copy `.dev.vars.example` to `.dev.vars` (optional — local dev works out of the box with `DEV_BYPASS_AUTH=true`):
    ```bash
    cp .dev.vars.example .dev.vars
    ```
@@ -23,7 +23,7 @@ A zero-always-on-server visual WYSIWYG & AI co-editor for GitHub-hosted static w
    cd ../escola-portguesa
    npm install && npm start
    ```
-3. Install dependencies and start `web-editor`:
+3. Install dependencies and start Web Studio:
    ```bash
    npm install
    npm run dev
@@ -36,7 +36,7 @@ A zero-always-on-server visual WYSIWYG & AI co-editor for GitHub-hosted static w
 
 1. **Create the D1 SQLite Database:**
    ```bash
-   npx wrangler d1 create web-editor-db
+   npx wrangler d1 create web-studio-db
    ```
    Paste the returned `database_id` into `wrangler.toml`, then apply the schema:
    ```bash
@@ -49,7 +49,7 @@ A zero-always-on-server visual WYSIWYG & AI co-editor for GitHub-hosted static w
    - Generate a Private Key (`.pem`) and install the GitHub App on your client repositories (e.g. `escola-portguesa`).
 
 3. **Create a Google OAuth 2.0 Web Client ID:**
-   - In Google Cloud Console → **APIs & Services → Credentials**, create an **OAuth client ID (Web application)** and add your Cloudflare Pages origin (`https://your-editor.pages.dev`) to **Authorized JavaScript origins**.
+   - In Google Cloud Console → **APIs & Services → Credentials**, create an **OAuth client ID (Web application)** and add `https://studio.greatby.design` (and `http://localhost:5173` for local dev) to **Authorized JavaScript origins**.
 
 4. **Set Cloudflare Pages Secrets:**
    Configure these environment secrets in your Cloudflare Pages project dashboard (or via `wrangler pages secret put`):
@@ -58,10 +58,8 @@ A zero-always-on-server visual WYSIWYG & AI co-editor for GitHub-hosted static w
    - `BOOTSTRAP_ADMIN_EMAIL`: your Google email (auto-granted Admin Panel access)
    - `GITHUB_APP_ID`: your GitHub App ID
    - `GITHUB_APP_PRIVATE_KEY`: contents of your GitHub App `.pem` file
-   - `LLM_BASE_URL`: e.g. `https://api.fireworks.ai/inference/v1` or `https://ai-gateway.vercel.sh/v1`
-   - `LLM_API_KEY`: your provider/gateway API key
-   - `LLM_DEFAULT_MODEL`: e.g. `accounts/fireworks/models/deepseek-v3`
-   - `LLM_ALLOWED_MODELS`: comma-separated model IDs
+
+   *(LLM provider, API key, and allowed models are configured directly in **Admin Console → AI Settings** and stored encrypted in D1.)*
 
 5. **Deploy:**
    ```bash

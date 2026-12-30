@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Globe, LogOut, Shield, User } from "iconoir-react";
+import {
+  RiGlobalLine,
+  RiLogoutBoxRLine,
+  RiShieldLine,
+  RiUserLine,
+} from "@remixicon/react";
 import { useLocation } from "wouter";
 import type { UserRecord } from "../../shared/types";
 import { useAppStore } from "../store/appStore";
@@ -82,7 +87,7 @@ export function UserMenu() {
         ) : initials ? (
           <span className="user-avatar-initials">{initials}</span>
         ) : (
-          <User width={18} height={18} />
+          <RiUserLine />
         )}
       </button>
 
@@ -111,7 +116,7 @@ export function UserMenu() {
                 setLocation("/");
               }}
             >
-              <Globe width={16} height={16} />
+              <RiGlobalLine />
               <span>Site Selector</span>
             </button>
 
@@ -126,7 +131,7 @@ export function UserMenu() {
                   setLocation("/admin");
                 }}
               >
-                <Shield width={16} height={16} />
+                <RiShieldLine />
                 <span>Admin Panel</span>
               </button>
             )}
@@ -144,7 +149,7 @@ export function UserMenu() {
                 logout();
               }}
             >
-              <LogOut width={16} height={16} />
+              <RiLogoutBoxRLine />
               <span>Sign Out</span>
             </button>
           </div>

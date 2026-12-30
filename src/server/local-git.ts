@@ -17,7 +17,7 @@ import type {
   SaveDraftRequest,
   SiteRecord,
   VfsFile,
-  WebEditorManifest,
+  WebStudioManifest,
 } from "../shared/types";
 import {
   buildFallbackManifest,
@@ -97,11 +97,11 @@ export class LocalFsRepoProvider implements RepoProvider {
     const repoDir = this.resolveRoot(site);
     const allPaths = await walkDir(repoDir, repoDir);
 
-    let manifest: WebEditorManifest = buildFallbackManifest(site.name);
-    if (allPaths.includes(".web-editor.json")) {
+    let manifest: WebStudioManifest = buildFallbackManifest(site.name);
+    if (allPaths.includes(".web-studio.json")) {
       try {
         const raw = await fs.readFile(
-          path.join(repoDir, ".web-editor.json"),
+          path.join(repoDir, ".web-studio.json"),
           "utf-8"
         );
         manifest = JSON.parse(raw);
@@ -181,12 +181,12 @@ export class LocalFsRepoProvider implements RepoProvider {
       await runGit(repoDir, ["add", "-A"]);
       await runGit(repoDir, [
         "-c",
-        `user.name=${author.name || "Web Editor"}`,
+        `user.name=${author.name || "Web Studio"}`,
         "-c",
         `user.email=${author.email}`,
         "commit",
         "-m",
-        message?.trim() || `Publish updates via Web Editor (${author.email})`,
+        message?.trim() || `Publish updates via Web Studio (${author.email})`,
       ]);
     }
     return this.getStatus(site, repoDir);

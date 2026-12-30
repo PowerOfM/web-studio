@@ -71,7 +71,7 @@ export function LoginScreen() {
         <div className="auth-brand">
           <div className="auth-logo-mark">W</div>
           <div>
-            <h1>Web Editor Studio</h1>
+            <h1>Web Studio</h1>
             <p>Visual &amp; AI Website Editor backed by GitHub</p>
           </div>
         </div>

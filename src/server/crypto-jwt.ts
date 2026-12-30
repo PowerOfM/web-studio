@@ -303,3 +303,60 @@ export async function signGitHubAppJwt(
   );
   return `${signingInput}.${base64UrlEncodeBytes(new Uint8Array(sig))}`;
 }
+
+// --- 4. AES-256-GCM Secret Encryption for Database-Stored API Keys ---
+
+async function deriveAesKey(secret: string): Promise<CryptoKey> {
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`web-studio-aes-v1:${secret}`)
+  );
+  return crypto.subtle.importKey("raw", hash, { name: "AES-GCM" }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+}
+
+export async function encryptSecret(
+  plaintext: string,
+  secret: string
+): Promise<string> {
+  const key = await deriveAesKey(secret);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(plaintext)
+  );
+  return `enc:v1:${base64UrlEncodeBytes(iv)}.${base64UrlEncodeBytes(new Uint8Array(encrypted))}`;
+}
+
+export async function decryptSecret(
+  encoded: string,
+  secret: string
+): Promise<string> {
+  if (!encoded.startsWith("enc:v1:")) {
+    throw new Error("Unsupported encrypted secret format");
+  }
+  const rest = encoded.slice("enc:v1:".length);
+  const dot = rest.indexOf(".");
+  if (dot === -1) throw new Error("Malformed encrypted secret");
+  const iv = base64UrlDecodeBytes(rest.slice(0, dot));
+  const ciphertext = base64UrlDecodeBytes(rest.slice(dot + 1));
+  const key = await deriveAesKey(secret);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv },
+    key,
+    ciphertext
+  );
+  return new TextDecoder().decode(plainBuf);
+}
+
+export function maskApiKey(rawKey: string): string {
+  const k = rawKey.trim();
+  if (!k) return "";
+  if (k.length <= 6) return "••••";
+  const prefix = k.length >= 12 ? k.slice(0, 3) : "";
+  const suffix = k.slice(-4);
+  return `${prefix}••••${suffix}`;
+}

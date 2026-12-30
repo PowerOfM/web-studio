@@ -1,5 +1,6 @@
+import { RiCloseLine, RiUpload2Line } from "@remixicon/react";
 import { useState } from "react";
-import type { WebEditorManifest } from "../../shared/types";
+import type { WebStudioManifest } from "../../shared/types";
 import {
   compressImageInBrowser,
   type CompressedImageResult,
@@ -12,7 +13,7 @@ interface Props {
   localImageDataUrls: Record<string, string>;
   previewOrigin: string;
   targetDirectory?: string;
-  manifest: WebEditorManifest;
+  manifest: WebStudioManifest;
   onSelect: (publicUrlPath: string) => void;
   onUploadImage: (
     repoPath: string,
@@ -117,8 +118,12 @@ export function ImagePickerModal({
               before saving to <code>{uploadDir}/</code>
             </span>
           </div>
-          <button className="btn btn-ghost btn-sm" onClick={onClose}>
-            ✕
+          <button
+            className="btn btn-ghost btn-sm icon-btn"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <RiCloseLine />
           </button>
         </div>
 
@@ -130,7 +135,8 @@ export function ImagePickerModal({
             onChange={(e) => setFilter(e.target.value)}
           />
           <label className="btn btn-primary upload-btn">
-            {uploading ? "Optimizing..." : "+ Upload Photo(s)"}
+            <RiUpload2Line />
+            {uploading ? "Optimizing..." : "Upload Photo(s)"}
             <input
               type="file"
               accept="image/*"

@@ -1,23 +1,46 @@
+import {
+  RiArrowLeftLine,
+  RiCloseLine,
+  RiCodeSSlashLine,
+  RiCursorHand,
+  RiExternalLinkLine,
+  RiPencilFill,
+} from "@remixicon/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation } from "wouter";
 import type {
   BranchStatus,
   VfsFile,
+  WebStudioManifest,
   WorkspacePayload,
 } from "../../shared/types";
 import { api } from "../lib/api";
 import type { CompressedImageResult } from "../lib/image-optimizer";
 import { computeChangedFiles, writeValueByEditKey } from "../lib/vfs";
 import { AiAssistantPanel } from "./AiAssistantPanel";
+import { CodeEditorPane } from "./CodeEditorPane";
 import { ImagePickerModal } from "./ImagePickerModal";
 import { SidebarDrawer, type DrawerTab } from "./SidebarDrawer";
 import { normalizePagePath, VisualCanvas } from "./VisualCanvas";
+import { useAppStore } from "../store/appStore";
 
 interface Props {
   siteId: string;
 }
 
+function readStoredWidth(key: string, fallback: number, min: number, max: number) {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
 export function EditorWorkspace({ siteId }: Props) {
+  const { user } = useAppStore();
+  const isAdmin = Boolean(user?.isAdmin);
   const [, setLocation] = useLocation();
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [baseFiles, setBaseFiles] = useState<Record<string, VfsFile>>({});
@@ -29,15 +52,27 @@ export function EditorWorkspace({ siteId }: Props) {
   >({});
 
   const [currentPagePath, setCurrentPagePath] = useState("/");
-  const [viewport, setViewport] = useState<"desktop" | "tablet" | "mobile">(
-    "desktop"
-  );
   const [interactionMode, setInteractionMode] = useState<"edit" | "navigate">(
     "edit"
   );
+  const [workspaceView, setWorkspaceView] = useState<"preview" | "code">(
+    "preview"
+  );
+  const [activeCodeFile, setActiveCodeFile] = useState<string | null>(null);
   const [showLeftDrawer, setShowLeftDrawer] = useState(true);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("settings");
   const [showAiPanel, setShowAiPanel] = useState(true);
+
+  const [leftWidth, setLeftWidth] = useState(() =>
+    readStoredWidth("we_left_panel_width", 335, 240, 560)
+  );
+  const [rightWidth, setRightWidth] = useState(() =>
+    readStoredWidth("we_right_panel_width", 350, 260, 600)
+  );
+  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(
+    null
+  );
+
   const [focusedCollectionId, setFocusedCollectionId] = useState<string | null>(
     null
   );
@@ -64,6 +99,50 @@ export function EditorWorkspace({ siteId }: Props) {
     type: "error" | "success";
     text: string;
   } | null>(null);
+
+  const startResize = useCallback(
+    (side: "left" | "right", startEvent: React.MouseEvent) => {
+      startEvent.preventDefault();
+      const startX = startEvent.clientX;
+      const startW = side === "left" ? leftWidth : rightWidth;
+      setResizingSide(side);
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      let latest = startW;
+
+      const onMove = (ev: MouseEvent) => {
+        const delta = ev.clientX - startX;
+        if (side === "left") {
+          latest = Math.max(240, Math.min(560, startW + delta));
+          setLeftWidth(latest);
+        } else {
+          latest = Math.max(260, Math.min(600, startW - delta));
+          setRightWidth(latest);
+        }
+      };
+
+      const onUp = () => {
+        setResizingSide(null);
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        try {
+          localStorage.setItem(
+            side === "left" ? "we_left_panel_width" : "we_right_panel_width",
+            String(Math.round(latest))
+          );
+        } catch {
+          // ignore
+        }
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [leftWidth, rightWidth]
+  );
 
   const loadSite = useCallback(async () => {
     setLoading(true);
@@ -93,11 +172,11 @@ export function EditorWorkspace({ siteId }: Props) {
     loadSite();
   }, [loadSite]);
 
-  const liveManifest = useMemo(() => {
-    const manifestFile = workingFiles[".web-editor.json"];
+  const liveManifest = useMemo<WebStudioManifest | null>(() => {
+    const manifestFile = workingFiles[".web-studio.json"];
     if (manifestFile && !manifestFile.deleted) {
       try {
-        return JSON.parse(manifestFile.content);
+        return JSON.parse(manifestFile.content) as WebStudioManifest;
       } catch {
         // keep last valid manifest while editing
       }
@@ -236,6 +315,15 @@ export function EditorWorkspace({ siteId }: Props) {
     []
   );
 
+  const handleOpenCodeFile = useCallback(
+    (filePath: string) => {
+      if (!isAdmin) return;
+      setActiveCodeFile(filePath);
+      setWorkspaceView("code");
+    },
+    [isAdmin]
+  );
+
   async function handleSaveDraft() {
     if (!workspace || changedFiles.length === 0) return;
     setGitBusy("saving");
@@ -349,8 +437,12 @@ export function EditorWorkspace({ siteId }: Props) {
     return (
       <div className="dashboard-shell">
         <header className="topbar">
-          <button className="btn btn-secondary" onClick={() => setLocation("/")}>
-            ← Back
+          <button
+            className="btn btn-secondary"
+            onClick={() => setLocation("/")}
+          >
+            <RiArrowLeftLine />
+            Back
           </button>
         </header>
         <main className="dashboard-main">
@@ -371,84 +463,81 @@ export function EditorWorkspace({ siteId }: Props) {
         : workspace.site.liveUrl || workspace.site.previewUrl;
 
   const normalizedCurrentPath = normalizePagePath(currentPagePath);
-  const isKnownPage = liveManifest.pages.some(
-    (p: any) => normalizePagePath(p.path) === normalizedCurrentPath
-  );
 
   return (
-    <div className="editor-shell">
+    <div className={`editor-shell${resizingSide ? " is-resizing" : ""}`}>
       <header className="editor-topbar">
         <div className="topbar-left">
-          <button className="btn btn-ghost btn-sm" onClick={() => setLocation("/")}>
-            ← Sites
-          </button>
           <button
-            className={`btn btn-sm ${showLeftDrawer ? "btn-secondary" : "btn-ghost"}`}
-            onClick={() => setShowLeftDrawer((v) => !v)}
-            title="Toggle Settings, Lists & Media sidebar"
+            type="button"
+            className="brand-home-btn"
+            onClick={() => setLocation("/")}
+            title="Back to Your Websites"
+            aria-label="Back to Your Websites"
           >
-            ☰ Panel
+            <span className="brand-pill">W</span>
+            <RiArrowLeftLine />
           </button>
           <strong className="site-title">{workspace.site.name}</strong>
-
-          <select
-            className="input input-sm page-select"
-            value={normalizedCurrentPath}
-            onChange={(e) => handleNavigatePage(e.target.value)}
-          >
-            {liveManifest.pages.map((p: any) => {
-              const pNorm = normalizePagePath(p.path);
-              return (
-                <option key={pNorm} value={pNorm}>
-                  {p.label} ({pNorm})
-                </option>
-              );
-            })}
-            {!isKnownPage && (
-              <option value={normalizedCurrentPath}>
-                {normalizedCurrentPath}
-              </option>
-            )}
-          </select>
         </div>
 
         <div className="topbar-center">
           <div className="segmented">
             <button
-              className={interactionMode === "edit" ? "active" : ""}
-              onClick={() => setInteractionMode("edit")}
+              type="button"
+              className={
+                workspaceView === "preview" && interactionMode === "edit"
+                  ? "active"
+                  : ""
+              }
+              onClick={() => {
+                setWorkspaceView("preview");
+                setInteractionMode("edit");
+              }}
               title="Click elements on the page to edit text or images inline"
             >
-              ✎ Edit
+              <RiPencilFill />
+              <span>Edit</span>
             </button>
             <button
-              className={interactionMode === "navigate" ? "active" : ""}
-              onClick={() => setInteractionMode("navigate")}
+              type="button"
+              className={
+                workspaceView === "preview" && interactionMode === "navigate"
+                  ? "active"
+                  : ""
+              }
+              onClick={() => {
+                setWorkspaceView("preview");
+                setInteractionMode("navigate");
+              }}
               title="Click links and interact with the preview normally"
             >
-              ↗ Browse
+              <RiCursorHand />
+              <span>Browse</span>
             </button>
-          </div>
-
-          <div className="segmented">
-            <button
-              className={viewport === "desktop" ? "active" : ""}
-              onClick={() => setViewport("desktop")}
-            >
-              Desktop
-            </button>
-            <button
-              className={viewport === "tablet" ? "active" : ""}
-              onClick={() => setViewport("tablet")}
-            >
-              Tablet
-            </button>
-            <button
-              className={viewport === "mobile" ? "active" : ""}
-              onClick={() => setViewport("mobile")}
-            >
-              Mobile
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className={workspaceView === "code" ? "active" : ""}
+                onClick={() => {
+                  if (!activeCodeFile) {
+                    const pageEntry = liveManifest.pages.find(
+                      (p) =>
+                        normalizePagePath(p.path) === normalizedCurrentPath
+                    );
+                    const preferred = pageEntry?.dataFiles?.find(
+                      (f) => workingFiles[f] && !workingFiles[f].deleted
+                    );
+                    if (preferred) setActiveCodeFile(preferred);
+                  }
+                  setWorkspaceView("code");
+                }}
+                title="Direct file editor (Admins only)"
+              >
+                <RiCodeSSlashLine />
+                <span>Code</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -485,10 +574,10 @@ export function EditorWorkspace({ siteId }: Props) {
                 target="_blank"
                 rel="noreferrer"
               >
-                Staging Link ↗
+                Staging Link
+                <RiExternalLinkLine />
               </a>
             )}
-
 
           {(changedFiles.length > 0 || hasSavedDraftCommits) && (
             <button
@@ -531,13 +620,6 @@ export function EditorWorkspace({ siteId }: Props) {
               {gitBusy === "publishing" ? "Publishing..." : "Publish Live"}
             </button>
           )}
-
-          <button
-            className={`btn btn-sm ${showAiPanel ? "btn-secondary" : "btn-ghost"}`}
-            onClick={() => setShowAiPanel((v) => !v)}
-          >
-            ✦ AI
-          </button>
         </div>
       </header>
 
@@ -551,79 +633,123 @@ export function EditorWorkspace({ siteId }: Props) {
           <button
             className="btn btn-ghost btn-xs"
             onClick={() => setBanner(null)}
+            aria-label="Dismiss notice"
           >
-            ✕
+            <RiCloseLine />
           </button>
         </div>
       )}
 
       <div className="editor-columns">
-        {showLeftDrawer && (
-          <SidebarDrawer
-            activeTab={drawerTab}
-            onTabChange={setDrawerTab}
-            manifest={liveManifest}
-            currentPagePath={normalizedCurrentPath}
-            workingFiles={workingFiles}
-            baseFiles={baseFiles}
-            changedFiles={changedFiles}
-            mediaPaths={mediaPaths}
-            localImageDataUrls={localImageDataUrls}
-            previewOrigin={previewOrigin}
-            focusedCollectionId={focusedCollectionId}
-            focusedItemKey={focusedItemKey}
-            focusNonce={focusNonce}
-            onSelectCollection={(colId) => setFocusedCollectionId(colId)}
-            onSelectItemKey={(itemKey) => setFocusedItemKey(itemKey)}
-            onNavigatePage={handleNavigatePage}
-            onEditKey={handleEditKey}
-            onUpdateFile={handleUpdateFile}
-            onBatchMutateFiles={handleBatchMutateFiles}
-            onDeleteFile={handleDeleteFile}
-            onRevertFile={handleRevertFile}
-            onUploadImage={handleUploadImage}
-            onOpenImagePicker={(targetDir, currentVal, onPicked) =>
-              setImageModal({ open: true, targetDir, currentVal, onPicked })
-            }
-          />
-        )}
-
-        <VisualCanvas
-          site={workspace.site}
-          hasDraftBranch={Boolean(branchStatus?.hasDraftBranch)}
+        <SidebarDrawer
+          isOpen={showLeftDrawer}
+          width={leftWidth}
+          onToggleOpen={() => setShowLeftDrawer((v) => !v)}
+          activeTab={drawerTab}
+          onTabChange={setDrawerTab}
+          manifest={liveManifest}
           currentPagePath={normalizedCurrentPath}
-          viewport={viewport}
-          interactionMode={interactionMode}
           workingFiles={workingFiles}
           baseFiles={baseFiles}
+          changedFiles={changedFiles}
           mediaPaths={mediaPaths}
           localImageDataUrls={localImageDataUrls}
-          onEditValue={handleEditKey}
-          onRequestImageSwap={(editKey, currentSrc) =>
-            setImageModal({
-              open: true,
-              targetDir:
-                liveManifest.media?.imagesDir || "public/assets/images",
-              currentVal: currentSrc,
-              onPicked: (pickedUrl) => handleEditKey(editKey, pickedUrl),
-            })
-          }
+          previewOrigin={previewOrigin}
+          focusedCollectionId={focusedCollectionId}
+          focusedItemKey={focusedItemKey}
+          focusNonce={focusNonce}
+          onSelectCollection={(colId) => setFocusedCollectionId(colId)}
+          onSelectItemKey={(itemKey) => setFocusedItemKey(itemKey)}
           onNavigatePage={handleNavigatePage}
-          onOpenCollection={handleOpenCollectionFromCanvas}
+          onEditKey={handleEditKey}
+          onUpdateFile={handleUpdateFile}
+          onBatchMutateFiles={handleBatchMutateFiles}
+          onDeleteFile={handleDeleteFile}
+          onRevertFile={handleRevertFile}
+          onUploadImage={handleUploadImage}
+          isAdmin={isAdmin}
+          onOpenCodeFile={isAdmin ? handleOpenCodeFile : undefined}
+          onOpenImagePicker={(targetDir, currentVal, onPicked) =>
+            setImageModal({ open: true, targetDir, currentVal, onPicked })
+          }
         />
 
-        {showAiPanel && (
-          <AiAssistantPanel
-            siteId={siteId}
-            manifest={liveManifest}
-            currentPagePath={normalizedCurrentPath}
-            workingFiles={workingFiles}
-            mediaPaths={mediaPaths}
-            defaultModel={workspace.llmConfig.defaultModel}
-            allowedModels={workspace.llmConfig.allowedModels}
-            onApplyFiles={setWorkingFiles}
+        {showLeftDrawer && (
+          <div
+            className={`panel-resizer${resizingSide === "left" ? " active" : ""}`}
+            onMouseDown={(e) => startResize("left", e)}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize left panel"
           />
         )}
+
+        <div
+          className="workspace-center-slot"
+          style={{ display: isAdmin && workspaceView === "code" ? "none" : "flex" }}
+        >
+          <VisualCanvas
+            site={workspace.site}
+            pages={liveManifest.pages}
+            hasDraftBranch={Boolean(branchStatus?.hasDraftBranch)}
+            currentPagePath={normalizedCurrentPath}
+            interactionMode={interactionMode}
+            workingFiles={workingFiles}
+            baseFiles={baseFiles}
+            mediaPaths={mediaPaths}
+            localImageDataUrls={localImageDataUrls}
+            onEditValue={handleEditKey}
+            onRequestImageSwap={(editKey, currentSrc) =>
+              setImageModal({
+                open: true,
+                targetDir:
+                  liveManifest.media?.imagesDir || "public/assets/images",
+                currentVal: currentSrc,
+                onPicked: (pickedUrl) => handleEditKey(editKey, pickedUrl),
+              })
+            }
+            onNavigatePage={handleNavigatePage}
+            onOpenCollection={handleOpenCollectionFromCanvas}
+          />
+        </div>
+
+        {isAdmin && workspaceView === "code" && (
+          <CodeEditorPane
+            manifest={liveManifest}
+            workingFiles={workingFiles}
+            baseFiles={baseFiles}
+            selectedPath={activeCodeFile}
+            onSelectPath={setActiveCodeFile}
+            onUpdateFile={handleUpdateFile}
+            onDeleteFile={handleDeleteFile}
+            onRevertFile={handleRevertFile}
+          />
+        )}
+
+        {showAiPanel && (
+          <div
+            className={`panel-resizer${resizingSide === "right" ? " active" : ""}`}
+            onMouseDown={(e) => startResize("right", e)}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize AI panel"
+          />
+        )}
+
+        <AiAssistantPanel
+          isOpen={showAiPanel}
+          width={rightWidth}
+          onToggleOpen={() => setShowAiPanel((v) => !v)}
+          siteId={siteId}
+          manifest={liveManifest}
+          currentPagePath={normalizedCurrentPath}
+          workingFiles={workingFiles}
+          mediaPaths={mediaPaths}
+          defaultModel={workspace.llmConfig.defaultModel}
+          allowedModels={workspace.llmConfig.allowedModels}
+          modelConfigs={workspace.llmConfig.modelConfigs}
+          onApplyFiles={setWorkingFiles}
+        />
       </div>
 
       <ImagePickerModal

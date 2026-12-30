@@ -1,6 +1,21 @@
 import { useEffect, useState } from "react";
-import { Plus, Xmark } from "iconoir-react";
+import {
+  RiAddLine,
+  RiCheckLine,
+  RiCloseLine,
+  RiDeleteBinLine,
+  RiErrorWarningLine,
+  RiListUnordered,
+  RiRefreshLine,
+  RiSparkling2Line,
+  RiTimeLine,
+} from "@remixicon/react";
 import type {
+  AiLogStatus,
+  AiSessionLogRecord,
+  LlmModelConfig,
+  LlmProviderPreset,
+  LlmSettingsPublic,
   SiteAccessRecord,
   SiteRecord,
   UserRecord,
@@ -8,6 +23,38 @@ import type {
 import { api } from "../lib/api";
 import { useAppStore } from "../store/appStore";
 import { UserMenu } from "./UserMenu";
+import { useLocation } from "wouter";
+
+const LLM_PROVIDER_PRESETS: Record<
+  LlmProviderPreset,
+  { label: string; baseUrl: string; sampleModel: string }
+> = {
+  fireworks: {
+    label: "Fireworks.ai",
+    baseUrl: "https://api.fireworks.ai/inference/v1",
+    sampleModel: "accounts/fireworks/models/deepseek-v3",
+  },
+  "vercel-ai-gateway": {
+    label: "Vercel AI Gateway",
+    baseUrl: "https://ai-gateway.vercel.sh/v1",
+    sampleModel: "deepseek/deepseek-v3",
+  },
+  openrouter: {
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    sampleModel: "deepseek/deepseek-chat-v3-0324",
+  },
+  openai: {
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    sampleModel: "gpt-4o-mini",
+  },
+  custom: {
+    label: "Custom OpenAI-Compatible",
+    baseUrl: "",
+    sampleModel: "",
+  },
+};
 
 const EMPTY_SITE_FORM = {
   id: "",
@@ -31,14 +78,74 @@ const EMPTY_USER_FORM = {
   isAdmin: false,
 };
 
+function createDefaultModelConfig(id = ""): LlmModelConfig {
+  return {
+    id,
+    label: "",
+    contextWindowTokens: 128000,
+    maxSteps: 25,
+    pruningEnabled: true,
+    maxReadFileChars: 24000,
+    maxTotalReadCharsInTurn: 200000,
+  };
+}
+
+function normalizeModelConfigsForCompare(
+  configs: LlmModelConfig[]
+): LlmModelConfig[] {
+  return configs
+    .map((m) => {
+      const id = m.id.trim();
+      const label = m.label?.trim() || "";
+      return {
+        id,
+        ...(label ? { label } : {}),
+        contextWindowTokens: Number(m.contextWindowTokens) || 128000,
+        maxSteps: Number(m.maxSteps) || 25,
+        pruningEnabled: Boolean(m.pruningEnabled),
+        maxReadFileChars: Number(m.maxReadFileChars) || 24000,
+        maxTotalReadCharsInTurn: Number(m.maxTotalReadCharsInTurn) || 200000,
+      };
+    })
+    .filter((m) => Boolean(m.id));
+}
+
 export function AdminPanel() {
   const { user: currentUser, devBypassEnabled, refreshSites } = useAppStore();
+  const [, setLocation] = useLocation();
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [sites, setSites] = useState<SiteRecord[]>([]);
   const [siteAccess, setSiteAccess] = useState<SiteAccessRecord[]>([]);
-  const [tab, setTab] = useState<"sites" | "users">("sites");
+  const [llmSettings, setLlmSettings] = useState<LlmSettingsPublic | null>(
+    null
+  );
+  const [tab, setTab] = useState<"sites" | "users" | "ai" | "logs">("sites");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  // AI Session Logs state
+  const [aiLogs, setAiLogs] = useState<AiSessionLogRecord[]>([]);
+  const [aiLogsLoading, setAiLogsLoading] = useState(false);
+  const [logSiteFilter, setLogSiteFilter] = useState("");
+  const [logStatusFilter, setLogStatusFilter] = useState<"" | AiLogStatus>("");
+  const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
+
+  // AI Settings form state
+  const [llmForm, setLlmForm] = useState({
+    providerPreset: "fireworks" as LlmProviderPreset,
+    baseUrl: LLM_PROVIDER_PRESETS.fireworks.baseUrl,
+    apiKey: "",
+    defaultModel: LLM_PROVIDER_PRESETS.fireworks.sampleModel,
+    modelConfigs: [
+      createDefaultModelConfig(LLM_PROVIDER_PRESETS.fireworks.sampleModel),
+    ] as LlmModelConfig[],
+  });
+  const [llmSaving, setLlmSaving] = useState(false);
+  const [llmTesting, setLlmTesting] = useState(false);
+  const [llmTestResult, setLlmTestResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   // Conditional right-hand detail panels (null = closed)
   const [sitePanelMode, setSitePanelMode] = useState<null | "create" | "edit">(
@@ -58,21 +165,302 @@ export function AdminPanel() {
       setUsers(data.users);
       setSites(data.sites);
       setSiteAccess(data.siteAccess);
+      if (data.llmSettings) {
+        setLlmSettings(data.llmSettings);
+        const loadedConfigs =
+          data.llmSettings.modelConfigs?.length > 0
+            ? data.llmSettings.modelConfigs.map((m) => ({
+                ...m,
+                label: m.label ?? "",
+              }))
+            : data.llmSettings.allowedModels.map((id) =>
+                createDefaultModelConfig(id)
+              );
+        setLlmForm({
+          providerPreset: data.llmSettings.providerPreset,
+          baseUrl: data.llmSettings.baseUrl,
+          apiKey: "",
+          defaultModel: data.llmSettings.defaultModel,
+          modelConfigs:
+            loadedConfigs.length > 0
+              ? loadedConfigs
+              : [createDefaultModelConfig(data.llmSettings.defaultModel)],
+        });
+      }
     } catch (err: any) {
       setError(err?.message || "Failed to load admin overview");
     }
   }
 
+  async function loadAiLogs(
+    siteFilter = logSiteFilter,
+    statusFilter = logStatusFilter
+  ) {
+    setAiLogsLoading(true);
+    try {
+      const res = await api.listAiLogs({
+        siteId: siteFilter || undefined,
+        status: statusFilter || undefined,
+        limit: 100,
+      });
+      setAiLogs(res.logs);
+      setSelectedLogId((prev) =>
+        prev && res.logs.some((l) => l.id === prev) ? prev : null
+      );
+    } catch (err: any) {
+      setError(err?.message || "Failed to load AI session logs");
+    } finally {
+      setAiLogsLoading(false);
+    }
+  }
+
+  async function handleClearAiLogs() {
+    if (!confirm("Clear all recorded AI session logs? This cannot be undone.")) {
+      return;
+    }
+    setError("");
+    setNotice("");
+    try {
+      await api.clearAiLogs();
+      setAiLogs([]);
+      setSelectedLogId(null);
+      setNotice("AI session logs cleared.");
+    } catch (err: any) {
+      setError(err?.message || "Failed to clear AI session logs");
+    }
+  }
+
   useEffect(() => {
     reload();
+    loadAiLogs("", "");
   }, []);
 
-  function switchTab(nextTab: "sites" | "users") {
+  function switchTab(nextTab: "sites" | "users" | "ai" | "logs") {
     setTab(nextTab);
     setSitePanelMode(null);
     setUserPanelMode(null);
     setError("");
     setNotice("");
+    setLlmTestResult(null);
+    if (nextTab === "logs") {
+      loadAiLogs(logSiteFilter, logStatusFilter);
+    }
+  }
+
+  function handlePresetChange(preset: LlmProviderPreset) {
+    const info = LLM_PROVIDER_PRESETS[preset];
+    setLlmForm((f) => {
+      const nextBaseUrl = preset === "custom" ? f.baseUrl : info.baseUrl;
+      const isSingleSampleModel =
+        f.modelConfigs.length === 1 &&
+        (!f.modelConfigs[0].id.trim() ||
+          Object.values(LLM_PROVIDER_PRESETS).some(
+            (p) => p.sampleModel && p.sampleModel === f.modelConfigs[0].id.trim()
+          ));
+      if (preset !== "custom" && info.sampleModel && isSingleSampleModel) {
+        return {
+          ...f,
+          providerPreset: preset,
+          baseUrl: nextBaseUrl,
+          defaultModel: info.sampleModel,
+          modelConfigs: [{ ...f.modelConfigs[0], id: info.sampleModel }],
+        };
+      }
+      return {
+        ...f,
+        providerPreset: preset,
+        baseUrl: nextBaseUrl,
+      };
+    });
+  }
+
+  function handleAddModelConfig() {
+    setLlmForm((f) => ({
+      ...f,
+      modelConfigs: [...f.modelConfigs, createDefaultModelConfig("")],
+    }));
+  }
+
+  function handleUpdateModelConfig(
+    index: number,
+    patch: Partial<LlmModelConfig>
+  ) {
+    setLlmForm((f) => {
+      const prevRow = f.modelConfigs[index];
+      const nextConfigs = f.modelConfigs.map((m, i) =>
+        i === index ? { ...m, ...patch } : m
+      );
+      let nextDefault = f.defaultModel;
+      if (
+        patch.id !== undefined &&
+        prevRow &&
+        prevRow.id === f.defaultModel
+      ) {
+        nextDefault = patch.id;
+      }
+      return {
+        ...f,
+        defaultModel: nextDefault,
+        modelConfigs: nextConfigs,
+      };
+    });
+  }
+
+  function handleRemoveModelConfig(index: number) {
+    setLlmForm((f) => {
+      if (f.modelConfigs.length <= 1) return f;
+      const removed = f.modelConfigs[index];
+      const nextConfigs = f.modelConfigs.filter((_, i) => i !== index);
+      const nextDefault =
+        removed && removed.id === f.defaultModel
+          ? nextConfigs[0]?.id || ""
+          : f.defaultModel;
+      return {
+        ...f,
+        defaultModel: nextDefault,
+        modelConfigs: nextConfigs,
+      };
+    });
+  }
+
+  function handleSetDefaultModel(index: number) {
+    setLlmForm((f) => {
+      const target = f.modelConfigs[index];
+      if (!target) return f;
+      return { ...f, defaultModel: target.id };
+    });
+  }
+
+  function resolveEffectiveDefaultModel(configs: LlmModelConfig[]): string {
+    const cleaned = normalizeModelConfigsForCompare(configs);
+    const trimmedDefault = llmForm.defaultModel.trim();
+    if (trimmedDefault && cleaned.some((m) => m.id === trimmedDefault)) {
+      return trimmedDefault;
+    }
+    return cleaned[0]?.id || trimmedDefault;
+  }
+
+  async function handleSaveLlmSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    setNotice("");
+    setLlmTestResult(null);
+
+    const cleanedModels = normalizeModelConfigsForCompare(llmForm.modelConfigs);
+    if (cleanedModels.length === 0) {
+      setError("At least one Model ID is required.");
+      return;
+    }
+    const effectiveDefault = resolveEffectiveDefaultModel(llmForm.modelConfigs);
+
+    setLlmSaving(true);
+    try {
+      const res = await api.saveLlmSettings({
+        providerPreset: llmForm.providerPreset,
+        baseUrl: llmForm.baseUrl.trim(),
+        apiKey: llmForm.apiKey.trim() || undefined,
+        defaultModel: effectiveDefault,
+        allowedModels: cleanedModels.map((m) => m.id),
+        modelConfigs: cleanedModels,
+      });
+      setLlmSettings(res.llmSettings);
+      setLlmForm((f) => ({
+        ...f,
+        apiKey: "",
+        defaultModel: res.llmSettings.defaultModel,
+        modelConfigs: res.llmSettings.modelConfigs.map((m) => ({
+          ...m,
+          label: m.label ?? "",
+        })),
+      }));
+      setNotice(
+        "Global AI settings saved. The API key is encrypted at rest and takes effect immediately."
+      );
+    } catch (err: any) {
+      setError(err?.message || "Failed to save AI settings");
+    } finally {
+      setLlmSaving(false);
+    }
+  }
+
+  async function handleClearStoredKey() {
+    if (
+      !confirm(
+        "Remove the saved API key? AI Assistant requests will stop working until a new key is saved."
+      )
+    ) {
+      return;
+    }
+    setError("");
+    setNotice("");
+    const cleanedModels = normalizeModelConfigsForCompare(llmForm.modelConfigs);
+    const effectiveDefault = resolveEffectiveDefaultModel(llmForm.modelConfigs);
+    setLlmSaving(true);
+    try {
+      const res = await api.saveLlmSettings({
+        providerPreset: llmForm.providerPreset,
+        baseUrl: llmForm.baseUrl.trim(),
+        clearApiKey: true,
+        defaultModel: effectiveDefault,
+        allowedModels: cleanedModels.map((m) => m.id),
+        modelConfigs: cleanedModels,
+      });
+      setLlmSettings(res.llmSettings);
+      setNotice("Stored API key cleared.");
+    } catch (err: any) {
+      setError(err?.message || "Failed to clear API key");
+    } finally {
+      setLlmSaving(false);
+    }
+  }
+
+  const llmFormDirty = Boolean(
+    llmSettings &&
+      (llmForm.baseUrl.trim() !== llmSettings.baseUrl ||
+        resolveEffectiveDefaultModel(llmForm.modelConfigs) !==
+          llmSettings.defaultModel ||
+        JSON.stringify(normalizeModelConfigsForCompare(llmForm.modelConfigs)) !==
+          JSON.stringify(
+            normalizeModelConfigsForCompare(llmSettings.modelConfigs || [])
+          ) ||
+        llmForm.apiKey.trim().length > 0)
+  );
+
+  async function handleTestLlmConnection() {
+    setError("");
+    setLlmTestResult(null);
+    setLlmTesting(true);
+    try {
+      const effectiveDefault = resolveEffectiveDefaultModel(
+        llmForm.modelConfigs
+      );
+      const res = await api.testLlmSettings({
+        baseUrl: llmForm.baseUrl.trim(),
+        defaultModel: effectiveDefault,
+        apiKey: llmForm.apiKey.trim() || undefined,
+      });
+      if (res.ok) {
+        const unsavedHint = llmFormDirty
+          ? ' — Click "Save AI Settings" below to apply to the editor!'
+          : "";
+        setLlmTestResult({
+          ok: true,
+          text: `Connected to ${res.model} in ${res.latencyMs}ms (reply: "${res.reply}")${unsavedHint}`,
+        });
+      } else {
+        setLlmTestResult({
+          ok: false,
+          text: res.error || "Connection test failed",
+        });
+      }
+    } catch (err: any) {
+      setLlmTestResult({
+        ok: false,
+        text: err?.message || "Connection test failed",
+      });
+    } finally {
+      setLlmTesting(false);
+    }
   }
 
   function openCreateSite() {
@@ -137,7 +525,7 @@ export function AdminPanel() {
   }
 
   async function handleDeleteSite(siteId: string) {
-    if (!confirm("Remove this website configuration from Web Editor?")) return;
+    if (!confirm("Remove this website configuration from Web Studio?")) return;
     setError("");
     try {
       await api.deleteSite(siteId);
@@ -207,13 +595,18 @@ export function AdminPanel() {
     }
   }
 
+  function handleLogoClick(e: React.MouseEvent<HTMLAnchorElement>) {
+    e.preventDefault()
+    setLocation('/')
+  }
+
   return (
     <div className="dashboard-shell">
       <header className="topbar">
-        <div className="topbar-left">
+        <a className="topbar-left" href="/" onClick={handleLogoClick}>
           <div className="brand-pill">W</div>
           <strong>Web Studio</strong>
-        </div>
+        </a>
         <div className="topbar-right">
           <UserMenu />
         </div>
@@ -245,6 +638,41 @@ export function AdminPanel() {
             Users &amp; Permissions
             <span className="admin-tab-count">{users.length}</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "ai"}
+            className={`admin-tab${tab === "ai" ? " active" : ""}`}
+            onClick={() => switchTab("ai")}
+          >
+            <RiSparkling2Line />
+            AI Settings
+            {llmSettings && (
+              <span
+                className={`badge ${llmSettings.hasApiKey ? "badge-green" : "badge-amber"}`}
+              >
+                {llmSettings.hasApiKey ? "Active" : "Not Set"}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "logs"}
+            className={`admin-tab${tab === "logs" ? " active" : ""}`}
+            onClick={() => switchTab("logs")}
+          >
+            <RiListUnordered />
+            AI Logs
+            <span className="admin-tab-count">{aiLogs.length}</span>
+            {aiLogs.some(
+              (l) => l.status === "max_steps" || l.status === "error"
+            ) && (
+              <span className="badge badge-amber" title="Stuck or failed turns">
+                !
+              </span>
+            )}
+          </button>
         </div>
 
         {error && <div className="banner banner-error">{error}</div>}
@@ -262,7 +690,7 @@ export function AdminPanel() {
                   className="btn btn-primary btn-sm"
                   onClick={openCreateSite}
                 >
-                  <Plus />
+                  <RiAddLine />
                   Add Website
                 </button>
               </div>
@@ -332,7 +760,7 @@ export function AdminPanel() {
                     aria-label="Close panel"
                     onClick={closeSitePanel}
                   >
-                    <Xmark />
+                    <RiCloseLine />
                   </button>
                 </div>
 
@@ -540,7 +968,7 @@ export function AdminPanel() {
               </section>
             )}
           </div>
-        ) : (
+        ) : tab === "users" ? (
           <div
             className={`admin-layout${userPanelMode ? " admin-layout--split" : ""}`}
           >
@@ -552,7 +980,7 @@ export function AdminPanel() {
                   className="btn btn-primary btn-sm"
                   onClick={openCreateUser}
                 >
-                  <Plus />
+                  <RiAddLine />
                   Add User
                 </button>
               </div>
@@ -657,7 +1085,7 @@ export function AdminPanel() {
                     aria-label="Close panel"
                     onClick={closeUserPanel}
                   >
-                    <Xmark />
+                    <RiCloseLine />
                   </button>
                 </div>
 
@@ -720,7 +1148,657 @@ export function AdminPanel() {
               </section>
             )}
           </div>
+        ) : null}
+
+        {tab === "ai" && (
+          <div className="admin-layout admin-layout--wide">
+            <section className="panel-card">
+              <div className="panel-card-header">
+                <div>
+                  <h3>Global AI Provider &amp; Models</h3>
+                  <p className="muted small" style={{ margin: "4px 0 0" }}>
+                    Applies to all websites in Web Studio. API keys are
+                    encrypted with AES-256-GCM before being saved and are never
+                    sent back to the browser.
+                  </p>
+                </div>
+              </div>
+
+              {llmTestResult && (
+                <div
+                  className={`banner ${llmTestResult.ok ? "banner-success" : "banner-error"}`}
+                >
+                  {llmTestResult.text}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveLlmSettings} className="stack-form">
+                <label className="field">
+                  <span>LLM Provider Preset</span>
+                  <select
+                    className="input"
+                    value={llmForm.providerPreset}
+                    onChange={(e) =>
+                      handlePresetChange(e.target.value as LlmProviderPreset)
+                    }
+                  >
+                    {(
+                      Object.entries(LLM_PROVIDER_PRESETS) as Array<
+                        [
+                          LlmProviderPreset,
+                          { label: string; baseUrl: string; sampleModel: string },
+                        ]
+                      >
+                    ).map(([key, info]) => (
+                      <option key={key} value={key}>
+                        {info.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field">
+                  <span>OpenAI-Compatible Base URL *</span>
+                  <input
+                    type="url"
+                    className="input"
+                    value={llmForm.baseUrl}
+                    onChange={(e) =>
+                      setLlmForm((f) => ({ ...f, baseUrl: e.target.value }))
+                    }
+                    placeholder="https://api.fireworks.ai/inference/v1"
+                    required
+                  />
+                </label>
+
+                <div className="field">
+                  <span>
+                    API Key{" "}
+                    {llmSettings?.hasApiKey
+                      ? `(leave blank to keep ${llmSettings.apiKeyHint})`
+                      : "*"}
+                  </span>
+                  <div className="field-row">
+                    <input
+                      type="password"
+                      className="input"
+                      autoComplete="new-password"
+                      value={llmForm.apiKey}
+                      onChange={(e) =>
+                        setLlmForm((f) => ({ ...f, apiKey: e.target.value }))
+                      }
+                      placeholder={
+                        llmSettings?.hasApiKey
+                          ? "Enter a new key to replace the saved key..."
+                          : "fw_... or vck_... or sk-or-..."
+                      }
+                    />
+                    {llmSettings?.hasApiKey && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={llmSaving}
+                        onClick={handleClearStoredKey}
+                      >
+                        Clear Key
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="llm-models-section">
+                  <div className="llm-models-header">
+                    <div>
+                      <span className="llm-models-title">
+                        Configured Models
+                      </span>
+                      <p className="muted small" style={{ margin: "2px 0 0" }}>
+                        Configure per-model context windows, step limits, and
+                        read-file pruning budgets. Users can switch between
+                        models in the AI Assistant.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleAddModelConfig}
+                    >
+                      <RiAddLine />
+                      Add Model
+                    </button>
+                  </div>
+
+                  <div className="llm-model-list">
+                    {llmForm.modelConfigs.map((model, idx) => {
+                      const isDefault =
+                        model.id === llmForm.defaultModel ||
+                        (idx === 0 &&
+                          !llmForm.modelConfigs.some(
+                            (m) => m.id === llmForm.defaultModel
+                          ));
+                      return (
+                        <div
+                          key={idx}
+                          className={`llm-model-card${isDefault ? " llm-model-card--default" : ""}`}
+                        >
+                          <div className="llm-model-card-header">
+                            <label className="llm-model-default-radio">
+                              <input
+                                type="radio"
+                                name="defaultLlmModel"
+                                checked={isDefault}
+                                onChange={() => handleSetDefaultModel(idx)}
+                              />
+                              <span>Default Model</span>
+                              {isDefault && (
+                                <span className="badge badge-green">
+                                  Default
+                                </span>
+                              )}
+                            </label>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs icon-btn"
+                              disabled={llmForm.modelConfigs.length <= 1}
+                              onClick={() => handleRemoveModelConfig(idx)}
+                              title={
+                                llmForm.modelConfigs.length <= 1
+                                  ? "At least one model is required"
+                                  : "Remove model"
+                              }
+                              aria-label="Remove model"
+                            >
+                              <RiDeleteBinLine />
+                            </button>
+                          </div>
+
+                          <div className="field-grid-2">
+                            <label className="field">
+                              <span>Model ID *</span>
+                              <input
+                                className="input input-sm"
+                                value={model.id}
+                                onChange={(e) =>
+                                  handleUpdateModelConfig(idx, {
+                                    id: e.target.value,
+                                  })
+                                }
+                                placeholder="accounts/fireworks/models/deepseek-v3"
+                                required
+                              />
+                            </label>
+                            <label className="field">
+                              <span>Display Label (optional)</span>
+                              <input
+                                className="input input-sm"
+                                value={model.label ?? ""}
+                                onChange={(e) =>
+                                  handleUpdateModelConfig(idx, {
+                                    label: e.target.value,
+                                  })
+                                }
+                                placeholder="e.g. DeepSeek Flash, Qwen3 Coder"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="llm-model-metrics-grid">
+                            <label className="field">
+                              <span>Context Window (tokens)</span>
+                              <input
+                                type="number"
+                                className="input input-sm"
+                                min={4096}
+                                max={2000000}
+                                step={1000}
+                                value={model.contextWindowTokens}
+                                onChange={(e) =>
+                                  handleUpdateModelConfig(idx, {
+                                    contextWindowTokens: Number(e.target.value),
+                                  })
+                                }
+                              />
+                            </label>
+                            <label className="field">
+                              <span>Max Steps</span>
+                              <input
+                                type="number"
+                                className="input input-sm"
+                                min={1}
+                                max={100}
+                                step={1}
+                                value={model.maxSteps}
+                                onChange={(e) =>
+                                  handleUpdateModelConfig(idx, {
+                                    maxSteps: Number(e.target.value),
+                                  })
+                                }
+                              />
+                            </label>
+                            <label className="field">
+                              <span>Max Read Budget (chars)</span>
+                              <input
+                                type="number"
+                                className="input input-sm"
+                                min={4000}
+                                max={2000000}
+                                step={1000}
+                                disabled={!model.pruningEnabled}
+                                value={model.maxTotalReadCharsInTurn}
+                                onChange={(e) =>
+                                  handleUpdateModelConfig(idx, {
+                                    maxTotalReadCharsInTurn: Number(
+                                      e.target.value
+                                    ),
+                                  })
+                                }
+                              />
+                            </label>
+                            <label className="field">
+                              <span>Max Single File (chars)</span>
+                              <input
+                                type="number"
+                                className="input input-sm"
+                                min={1000}
+                                max={500000}
+                                step={1000}
+                                value={model.maxReadFileChars}
+                                onChange={(e) =>
+                                  handleUpdateModelConfig(idx, {
+                                    maxReadFileChars: Number(e.target.value),
+                                  })
+                                }
+                              />
+                            </label>
+                          </div>
+
+                          <label className="checkbox-row llm-model-pruning-toggle">
+                            <input
+                              type="checkbox"
+                              checked={model.pruningEnabled}
+                              onChange={(e) =>
+                                handleUpdateModelConfig(idx, {
+                                  pruningEnabled: e.target.checked,
+                                })
+                              }
+                            />
+                            <span>
+                              Enable context pruning (omit older read_file
+                              payloads when total read chars exceed budget)
+                            </span>
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={llmSaving}
+                  >
+                    <RiCheckLine />
+                    {llmSaving ? "Saving..." : "Save AI Settings"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={llmTesting}
+                    onClick={handleTestLlmConnection}
+                  >
+                    {llmTesting ? "Testing..." : "Test Connection"}
+                  </button>
+                  {llmFormDirty && (
+                    <span className="badge badge-amber">Unsaved changes</span>
+                  )}
+                </div>
+              </form>
+            </section>
+          </div>
         )}
+
+        {tab === "logs" && (() => {
+          const selectedLog =
+            aiLogs.find((l) => l.id === selectedLogId) || null;
+          const issueCount = aiLogs.filter(
+            (l) =>
+              l.status === "max_steps" ||
+              l.status === "error" ||
+              l.events.some((e) => e.type === "warning")
+          ).length;
+          const avgDurationMs = aiLogs.length
+            ? Math.round(
+                aiLogs.reduce((acc, l) => acc + l.durationMs, 0) / aiLogs.length
+              )
+            : 0;
+          const totalTools = aiLogs.reduce(
+            (acc, l) => acc + l.toolCallsCount,
+            0
+          );
+
+          function fmtMs(ms: number) {
+            if (ms < 1000) return `${ms}ms`;
+            return `${(ms / 1000).toFixed(1)}s`;
+          }
+
+          function shortModel(model: string) {
+            const parts = model.split("/");
+            return parts[parts.length - 1] || model;
+          }
+
+          function statusBadge(status: AiLogStatus) {
+            if (status === "completed") {
+              return <span className="badge badge-green">Completed</span>;
+            }
+            if (status === "max_steps") {
+              return (
+                <span className="badge badge-amber">Stuck (Max Steps)</span>
+              );
+            }
+            if (status === "aborted") {
+              return <span className="badge badge-amber">Stopped</span>;
+            }
+            return <span className="badge badge-red">Error</span>;
+          }
+
+          return (
+            <div className="ai-logs-section">
+              <div className="ai-log-stats">
+                <div className="ai-log-stat-card">
+                  <span className="muted small">Recorded Turns</span>
+                  <strong>{aiLogs.length}</strong>
+                </div>
+                <div className="ai-log-stat-card">
+                  <span className="muted small">Stuck / Warnings</span>
+                  <strong className={issueCount > 0 ? "text-amber" : ""}>
+                    {issueCount}
+                  </strong>
+                </div>
+                <div className="ai-log-stat-card">
+                  <span className="muted small">Avg Turn Duration</span>
+                  <strong>{fmtMs(avgDurationMs)}</strong>
+                </div>
+                <div className="ai-log-stat-card">
+                  <span className="muted small">Total Tool Calls</span>
+                  <strong>{totalTools}</strong>
+                </div>
+              </div>
+
+              <div
+                className={`admin-layout${selectedLog ? " admin-layout--split" : ""}`}
+              >
+                <section className="panel-card">
+                  <div className="panel-card-header">
+                    <h3>AI Assistant Session Logs</h3>
+                    <div className="field-row">
+                      <select
+                        className="input input-sm"
+                        aria-label="Filter by website"
+                        value={logSiteFilter}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setLogSiteFilter(next);
+                          loadAiLogs(next, logStatusFilter);
+                        }}
+                      >
+                        <option value="">All Websites</option>
+                        {sites.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        className="input input-sm"
+                        aria-label="Filter by status"
+                        value={logStatusFilter}
+                        onChange={(e) => {
+                          const next = e.target.value as "" | AiLogStatus;
+                          setLogStatusFilter(next);
+                          loadAiLogs(logSiteFilter, next);
+                        }}
+                      >
+                        <option value="">All Statuses</option>
+                        <option value="completed">Completed</option>
+                        <option value="max_steps">Stuck (Max Steps)</option>
+                        <option value="error">Error</option>
+                        <option value="aborted">Stopped</option>
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={aiLogsLoading}
+                        onClick={() =>
+                          loadAiLogs(logSiteFilter, logStatusFilter)
+                        }
+                        title="Refresh logs"
+                      >
+                        <RiRefreshLine />
+                        Refresh
+                      </button>
+                      {aiLogs.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={handleClearAiLogs}
+                          title="Clear all AI logs"
+                        >
+                          <RiDeleteBinLine />
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {aiLogsLoading && aiLogs.length === 0 ? (
+                    <p className="muted small" style={{ margin: 0 }}>
+                      Loading AI session logs...
+                    </p>
+                  ) : aiLogs.length === 0 ? (
+                    <p className="muted small" style={{ margin: 0 }}>
+                      No AI sessions recorded yet. Send a prompt in the AI
+                      Assistant panel and its full tool trace will appear here.
+                    </p>
+                  ) : (
+                    <div className="list-stack">
+                      {aiLogs.map((log) => {
+                        const hasWarnings = log.events.some(
+                          (e) => e.type === "warning"
+                        );
+                        const isSelected = selectedLogId === log.id;
+                        return (
+                          <button
+                            key={log.id}
+                            type="button"
+                            className={`admin-list-item ai-log-row${isSelected ? " admin-list-item--active" : ""}`}
+                            onClick={() => setSelectedLogId(log.id)}
+                          >
+                            <div className="admin-list-item-main">
+                              <div className="admin-list-item-title">
+                                {statusBadge(log.status)}
+                                {hasWarnings && (
+                                  <span
+                                    className="badge badge-amber"
+                                    title="Loop or repeated-read warning detected"
+                                  >
+                                    <RiErrorWarningLine /> Loop Warning
+                                  </span>
+                                )}
+                                <strong className="ai-log-prompt-preview">
+                                  {log.prompt}
+                                </strong>
+                              </div>
+                              <div className="muted small ai-log-meta-row">
+                                <span>{log.siteName || log.siteId}</span>
+                                <span>•</span>
+                                <span>{log.userEmail}</span>
+                                <span>•</span>
+                                <code>{shortModel(log.model)}</code>
+                                <span>•</span>
+                                <span>
+                                  {log.stepsCount} step
+                                  {log.stepsCount === 1 ? "" : "s"},{" "}
+                                  {log.toolCallsCount} tool
+                                  {log.toolCallsCount === 1 ? "" : "s"}
+                                </span>
+                                <span>•</span>
+                                <span>
+                                  <RiTimeLine /> {fmtMs(log.durationMs)}
+                                </span>
+                                <span>•</span>
+                                <span>
+                                  {new Date(log.createdAt).toLocaleString()}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {selectedLog && (
+                  <section className="panel-card ai-log-detail-card">
+                    <div className="panel-card-header">
+                      <div className="admin-list-item-title">
+                        <h3>Session Trace</h3>
+                        {statusBadge(selectedLog.status)}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        aria-label="Close trace"
+                        onClick={() => setSelectedLogId(null)}
+                      >
+                        <RiCloseLine />
+                      </button>
+                    </div>
+
+                    <div className="ai-log-prompt-box">
+                      <span className="muted small">User Prompt</span>
+                      <p>{selectedLog.prompt}</p>
+                    </div>
+
+                    <div className="ai-log-meta-grid">
+                      <div>
+                        <span className="muted small">Website</span>
+                        <div>{selectedLog.siteName || selectedLog.siteId}</div>
+                      </div>
+                      <div>
+                        <span className="muted small">User</span>
+                        <div>{selectedLog.userEmail}</div>
+                      </div>
+                      <div>
+                        <span className="muted small">Page</span>
+                        <div>
+                          <code>{selectedLog.pagePath}</code>
+                        </div>
+                      </div>
+                      <div>
+                        <span className="muted small">Model</span>
+                        <div>
+                          <code>{selectedLog.model}</code>
+                        </div>
+                      </div>
+                      <div>
+                        <span className="muted small">Duration</span>
+                        <div>
+                          {fmtMs(selectedLog.durationMs)} (
+                          {selectedLog.stepsCount} steps,{" "}
+                          {selectedLog.toolCallsCount} tools)
+                        </div>
+                      </div>
+                      <div>
+                        <span className="muted small">Tokens</span>
+                        <div>
+                          {selectedLog.promptTokens ||
+                          selectedLog.completionTokens
+                            ? `${selectedLog.promptTokens ?? 0} in / ${selectedLog.completionTokens ?? 0} out`
+                            : "Not reported"}
+                        </div>
+                      </div>
+                    </div>
+
+                    {selectedLog.errorMessage && (
+                      <div className="banner banner-error">
+                        {selectedLog.errorMessage}
+                      </div>
+                    )}
+
+                    {selectedLog.modifiedPaths.length > 0 && (
+                      <div className="ai-log-block">
+                        <span className="muted small">Modified Files</span>
+                        <div className="tool-chip-list">
+                          {selectedLog.modifiedPaths.map((p) => (
+                            <span key={p} className="tool-chip tool-ok">
+                              {p}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedLog.replyPreview && (
+                      <div className="ai-log-block">
+                        <span className="muted small">Assistant Reply</span>
+                        <div className="ai-log-reply-box">
+                          {selectedLog.replyPreview}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="ai-log-block">
+                      <span className="muted small">
+                        Step-by-Step Timeline ({selectedLog.events.length}{" "}
+                        events)
+                      </span>
+                      <div className="ai-log-timeline">
+                        {selectedLog.events.map((ev, idx) => (
+                          <div
+                            key={idx}
+                            className={`ai-log-event ai-log-event--${ev.type}${ev.ok === false ? " ai-log-event--error" : ""}`}
+                          >
+                            <div className="ai-log-event-head">
+                              <span className="ai-log-step-pill">
+                                Step {ev.step}
+                              </span>
+                              <span className="ai-log-type-pill">
+                                {ev.type === "llm_step"
+                                  ? "LLM"
+                                  : ev.type === "tool_call"
+                                    ? "TOOL"
+                                    : ev.type === "warning"
+                                      ? "WARN"
+                                      : "ERR"}
+                              </span>
+                              <span className="ai-log-event-summary">
+                                {ev.summary}
+                              </span>
+                              <span className="muted small ai-log-event-time">
+                                +{fmtMs(ev.atMs)}
+                                {typeof ev.durationMs === "number"
+                                  ? ` (${fmtMs(ev.durationMs)})`
+                                  : ""}
+                              </span>
+                            </div>
+                            {ev.argsPreview && (
+                              <code className="ai-log-args">
+                                {ev.argsPreview}
+                              </code>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </main>
     </div>
   );

@@ -88,7 +88,7 @@ export interface ManifestCollection {
   fields?: ManifestField[];
 }
 
-export interface WebEditorManifest {
+export interface WebStudioManifest {
   version: number;
   name: string;
   framework?: string;
@@ -136,13 +136,14 @@ export interface BranchStatus {
 
 export interface WorkspacePayload {
   site: SiteWithPermission;
-  manifest: WebEditorManifest;
+  manifest: WebStudioManifest;
   branchStatus: BranchStatus;
   files: Record<string, VfsFile>;
   mediaPaths: string[];
   llmConfig: {
     defaultModel: string;
     allowedModels: string[];
+    modelConfigs: LlmModelConfig[];
   };
 }
 
@@ -150,4 +151,101 @@ export interface SaveDraftRequest {
   message?: string;
   baseDraftSha?: string;
   changes: VfsFile[];
+}
+
+export type LlmProviderPreset =
+  | "fireworks"
+  | "vercel-ai-gateway"
+  | "openrouter"
+  | "openai"
+  | "custom";
+
+export interface LlmModelConfig {
+  id: string;
+  label?: string;
+  contextWindowTokens: number;
+  maxSteps: number;
+  pruningEnabled: boolean;
+  maxReadFileChars: number;
+  maxTotalReadCharsInTurn: number;
+}
+
+export interface LlmSettingsPublic {
+  providerPreset: LlmProviderPreset;
+  baseUrl: string;
+  defaultModel: string;
+  allowedModels: string[];
+  modelConfigs: LlmModelConfig[];
+  hasApiKey: boolean;
+  apiKeyHint: string;
+  source: "db" | "none";
+}
+
+export interface SaveLlmSettingsRequest {
+  providerPreset: LlmProviderPreset;
+  baseUrl: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  defaultModel: string;
+  allowedModels?: string[];
+  modelConfigs?: LlmModelConfig[];
+}
+
+export interface TestLlmSettingsResponse {
+  ok: boolean;
+  model?: string;
+  latencyMs?: number;
+  reply?: string;
+  error?: string;
+}
+
+export type AiLogStatus = "completed" | "max_steps" | "aborted" | "error";
+
+export interface AiLogEvent {
+  step: number;
+  type: "llm_step" | "tool_call" | "warning" | "error";
+  atMs: number;
+  durationMs?: number;
+  tool?: string;
+  argsPreview?: string;
+  ok?: boolean;
+  summary: string;
+}
+
+export interface AiSessionLogRecord {
+  id: string;
+  siteId: string;
+  siteName: string;
+  userId: string;
+  userEmail: string;
+  model: string;
+  pagePath: string;
+  prompt: string;
+  status: AiLogStatus;
+  stepsCount: number;
+  toolCallsCount: number;
+  promptTokens: number;
+  completionTokens: number;
+  durationMs: number;
+  modifiedPaths: string[];
+  replyPreview: string;
+  errorMessage: string;
+  events: AiLogEvent[];
+  createdAt: string;
+}
+
+export interface CreateAiSessionLogRequest {
+  model: string;
+  pagePath: string;
+  prompt: string;
+  status: AiLogStatus;
+  stepsCount: number;
+  toolCallsCount: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  durationMs: number;
+  modifiedPaths: string[];
+  replyPreview?: string;
+  errorMessage?: string;
+  events: AiLogEvent[];
 }

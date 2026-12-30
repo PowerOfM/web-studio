@@ -398,16 +398,29 @@ export function buildLiveCollectionSyncPayload(
     return cleanOrigin ? `${cleanOrigin}${imgPath}` : imgPath;
   };
 
-  // 1. Teachers (src/data/teachers/*.json)
+  // 1. Teachers (src/data/teachers/*.md or legacy *.json)
   const teachers = Object.values(workingFiles)
     .filter(
       (f) =>
         !f.deleted &&
         f.path.startsWith("src/data/teachers/") &&
-        f.path.endsWith(".json")
+        (f.path.endsWith(".md") || f.path.endsWith(".json"))
     )
     .sort((a, b) => a.path.localeCompare(b.path))
     .map((f) => {
+      if (f.path.endsWith(".md")) {
+        const parsed = parseMarkdownWithFrontmatter(f.content);
+        return {
+          filePath: f.path,
+          isMarkdown: true,
+          name: parsed.frontmatter.name || "",
+          level: parsed.frontmatter.level || "",
+          image: parsed.frontmatter.image || "",
+          previewImage: resolveImage(parsed.frontmatter.image),
+          renderedBioHtml: renderMarkdownToHtml(parsed.body),
+          bio: [] as string[],
+        };
+      }
       let data: any = {};
       try {
         data = JSON.parse(f.content);
@@ -416,10 +429,12 @@ export function buildLiveCollectionSyncPayload(
       }
       return {
         filePath: f.path,
+        isMarkdown: false,
         name: data.name || "",
         level: data.level || "",
         image: data.image || "",
         previewImage: resolveImage(data.image),
+        renderedBioHtml: "",
         bio: Array.isArray(data.bio) ? data.bio : [],
       };
     });

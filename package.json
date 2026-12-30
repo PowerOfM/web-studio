@@ -1,5 +1,5 @@
 {
-  "name": "web-editor",
+  "name": "web-studio",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,13 +8,17 @@
     "build": "tsc --noEmit && node ./scripts/run-cli.cjs ./node_modules/vite/bin/vite.js build",
     "preview": "node ./scripts/run-cli.cjs ./node_modules/vite/bin/vite.js preview",
     "test": "node ./scripts/run-cli.cjs ./node_modules/vitest/vitest.mjs run",
-    "cf:migrate:local": "wrangler d1 migrations apply web-editor-db --local",
-    "cf:migrate:remote": "wrangler d1 migrations apply web-editor-db --remote",
+    "cf:migrate:local": "wrangler d1 migrations apply web-studio-db --local",
+    "cf:migrate:remote": "wrangler d1 migrations apply web-studio-db --remote",
     "cf:dev": "wrangler pages dev dist",
     "cf:deploy": "npm run build && wrangler pages deploy dist"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.0",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-markdown": "^6.3.2",
     "@codemirror/language": "^6.10.8",
     "@codemirror/state": "^6.5.2",
@@ -23,11 +27,13 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@lezer/highlight": "^1.2.1",
+    "@remixicon/react": "^4.6.0",
     "hono": "^4.7.0",
-    "iconoir-react": "^7.12.2",
     "marked": "^15.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "wouter": "^3.5.0"
   },
   "devDependencies": {

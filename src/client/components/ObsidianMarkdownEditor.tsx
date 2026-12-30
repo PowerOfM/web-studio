@@ -1,7 +1,7 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { syntaxTree } from "@codemirror/language";
-import { EditorState, type Range } from "@codemirror/state";
+import { EditorSelection, EditorState, type Range } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -12,6 +12,15 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import {
+  RiBold,
+  RiH2,
+  RiH3,
+  RiItalic,
+  RiLink,
+  RiListOrdered,
+  RiListUnordered,
+} from "@remixicon/react";
 import { useEffect, useRef } from "react";
 
 class BulletWidget extends WidgetType {
@@ -289,14 +298,13 @@ const obsidianLivePreviewPlugin = ViewPlugin.fromClass(
 
 const obsidianEditorTheme = EditorView.theme({
   "&": {
-    fontSize: "14px",
+    fontSize: "var(--font-size-base)",
     backgroundColor: "#ffffff",
-    border: "1px solid #cbd5e1",
-    borderRadius: "8px",
+    border: "none",
+    borderRadius: "0",
   },
   "&.cm-focused": {
-    outline: "2px solid #93c5fd",
-    borderColor: "#1d4ed8",
+    outline: "none",
   },
   ".cm-scroller": {
     fontFamily:
@@ -315,25 +323,25 @@ const obsidianEditorTheme = EditorView.theme({
     backgroundColor: "rgba(59, 130, 246, 0.05)",
   },
   ".cm-obs-h1": {
-    fontSize: "1.55em",
+    fontSize: "var(--heading-xl)",
     fontWeight: "700",
     lineHeight: "1.3",
     paddingTop: "4px",
     paddingBottom: "2px",
   },
   ".cm-obs-h2": {
-    fontSize: "1.32em",
+    fontSize: "var(--heading-lg)",
     fontWeight: "700",
     lineHeight: "1.35",
     paddingTop: "3px",
   },
   ".cm-obs-h3": {
-    fontSize: "1.15em",
+    fontSize: "var(--heading-md)",
     fontWeight: "700",
     lineHeight: "1.4",
   },
   ".cm-obs-h4, .cm-obs-h5, .cm-obs-h6": {
-    fontSize: "1.03em",
+    fontSize: "var(--heading-sm)",
     fontWeight: "700",
   },
   ".cm-obs-strong": {
@@ -347,7 +355,7 @@ const obsidianEditorTheme = EditorView.theme({
     backgroundColor: "#f1f5f9",
     padding: "1px 5px",
     borderRadius: "4px",
-    fontSize: "0.9em",
+    fontSize: "var(--font-size-sm)",
   },
   ".cm-obs-link": {
     color: "#1d4ed8",
@@ -377,6 +385,184 @@ const obsidianEditorTheme = EditorView.theme({
   },
 });
 
+function toggleInlineWrap(
+  view: EditorView,
+  marker: string,
+  placeholderText: string
+): boolean {
+  const { from, to } = view.state.selection.main;
+  const doc = view.state.doc;
+  const selected = doc.sliceString(from, to);
+  const mLen = marker.length;
+
+  // Check if the selection itself includes the markers
+  if (
+    selected.length >= mLen * 2 &&
+    selected.startsWith(marker) &&
+    selected.endsWith(marker) &&
+    !(marker === "*" && selected.startsWith("**") && selected.endsWith("**"))
+  ) {
+    const inner = selected.slice(mLen, -mLen);
+    view.dispatch({
+      changes: { from, to, insert: inner },
+      selection: EditorSelection.range(from, from + inner.length),
+    });
+    view.focus();
+    return true;
+  }
+
+  // Check if markers immediately surround the selection
+  const before = from >= mLen ? doc.sliceString(from - mLen, from) : "";
+  const after =
+    to + mLen <= doc.length ? doc.sliceString(to, to + mLen) : "";
+  const isBoldWhenCheckingItalic =
+    marker === "*" &&
+    from >= 2 &&
+    to + 2 <= doc.length &&
+    doc.sliceString(from - 2, from) === "**" &&
+    doc.sliceString(to, to + 2) === "**";
+
+  if (before === marker && after === marker && !isBoldWhenCheckingItalic) {
+    view.dispatch({
+      changes: [
+        { from: from - mLen, to: from, insert: "" },
+        { from: to, to: to + mLen, insert: "" },
+      ],
+      selection: EditorSelection.range(from - mLen, to - mLen),
+    });
+    view.focus();
+    return true;
+  }
+
+  if (from === to) {
+    const insert = `${marker}${placeholderText}${marker}`;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: EditorSelection.range(
+        from + mLen,
+        from + mLen + placeholderText.length
+      ),
+    });
+  } else {
+    const insert = `${marker}${selected}${marker}`;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: EditorSelection.range(
+        from + mLen,
+        from + mLen + selected.length
+      ),
+    });
+  }
+  view.focus();
+  return true;
+}
+
+function toggleHeading(view: EditorView, level: number): boolean {
+  const { from, to } = view.state.selection.main;
+  const doc = view.state.doc;
+  const startLine = doc.lineAt(from).number;
+  const endLine = doc.lineAt(to).number;
+  const targetPrefix = `${"#".repeat(level)} `;
+  const changes: Array<{ from: number; to: number; insert: string }> = [];
+
+  for (let ln = startLine; ln <= endLine; ln++) {
+    const line = doc.line(ln);
+    if (line.text.startsWith(targetPrefix)) {
+      changes.push({
+        from: line.from,
+        to: line.from + targetPrefix.length,
+        insert: "",
+      });
+    } else {
+      const existing = line.text.match(/^#{1,6}\s+/);
+      changes.push({
+        from: line.from,
+        to: line.from + (existing ? existing[0].length : 0),
+        insert: targetPrefix,
+      });
+    }
+  }
+
+  view.dispatch({ changes });
+  view.focus();
+  return true;
+}
+
+function toggleList(view: EditorView, ordered: boolean): boolean {
+  const { from, to } = view.state.selection.main;
+  const doc = view.state.doc;
+  const startLine = doc.lineAt(from).number;
+  const endLine = doc.lineAt(to).number;
+  const lines = [];
+  for (let ln = startLine; ln <= endLine; ln++) {
+    lines.push(doc.line(ln));
+  }
+
+  const targetRe = ordered ? /^\d+\.\s+/ : /^[-*+]\s+/;
+  const otherRe = ordered ? /^[-*+]\s+/ : /^\d+\.\s+/;
+  const nonEmpty = lines.filter((l) => l.text.trim().length > 0);
+  const allMatch =
+    (nonEmpty.length > 0 ? nonEmpty : lines).every((l) =>
+      targetRe.test(l.text)
+    );
+
+  const changes: Array<{ from: number; to: number; insert: string }> = [];
+  let itemNum = 1;
+  for (const line of lines) {
+    if (allMatch) {
+      const m = line.text.match(targetRe);
+      if (m) {
+        changes.push({
+          from: line.from,
+          to: line.from + m[0].length,
+          insert: "",
+        });
+      }
+    } else {
+      const m = line.text.match(otherRe) || line.text.match(targetRe);
+      const prefix = ordered ? `${itemNum++}. ` : "- ";
+      changes.push({
+        from: line.from,
+        to: line.from + (m ? m[0].length : 0),
+        insert: prefix,
+      });
+    }
+  }
+
+  view.dispatch({ changes });
+  view.focus();
+  return true;
+}
+
+function insertLink(view: EditorView): boolean {
+  const { from, to } = view.state.selection.main;
+  const selected = view.state.doc.sliceString(from, to);
+
+  if (from === to) {
+    const insert = "[link text](https://)";
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: EditorSelection.range(from + 12, from + 20),
+    });
+  } else if (/^https?:\/\//i.test(selected.trim())) {
+    const url = selected.trim();
+    const insert = `[link text](${url})`;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: EditorSelection.range(from + 1, from + 10),
+    });
+  } else {
+    const insert = `[${selected}](https://)`;
+    const urlStart = from + selected.length + 3;
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: EditorSelection.range(urlStart, urlStart + 8),
+    });
+  }
+  view.focus();
+  return true;
+}
+
 interface Props {
   value: string;
   onChange: (nextMarkdown: string) => void;
@@ -404,7 +590,22 @@ export function ObsidianMarkdownEditor({
       doc: value,
       extensions: [
         history(),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        keymap.of([
+          {
+            key: "Mod-b",
+            run: (v) => toggleInlineWrap(v, "**", "bold text"),
+          },
+          {
+            key: "Mod-i",
+            run: (v) => toggleInlineWrap(v, "*", "italic text"),
+          },
+          {
+            key: "Mod-k",
+            run: (v) => insertLink(v),
+          },
+          ...defaultKeymap,
+          ...historyKeymap,
+        ]),
         markdown(),
         EditorView.lineWrapping,
         cmPlaceholder(placeholder),
@@ -453,5 +654,94 @@ export function ObsidianMarkdownEditor({
     }
   }, [value]);
 
-  return <div ref={hostRef} className="obsidian-md-editor" />;
+  function runAction(fn: (view: EditorView) => void) {
+    if (viewRef.current) {
+      fn(viewRef.current);
+    }
+  }
+
+  return (
+    <div className="obsidian-md-wrap">
+      <div
+        className="obsidian-md-toolbar"
+        role="toolbar"
+        aria-label="Markdown formatting"
+      >
+        <button
+          type="button"
+          className="obsidian-md-tool-btn"
+          title="Bold (Ctrl+B)"
+          aria-label="Bold"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => runAction((v) => toggleInlineWrap(v, "**", "bold text"))}
+        >
+          <RiBold />
+        </button>
+        <button
+          type="button"
+          className="obsidian-md-tool-btn"
+          title="Italic (Ctrl+I)"
+          aria-label="Italic"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => runAction((v) => toggleInlineWrap(v, "*", "italic text"))}
+        >
+          <RiItalic />
+        </button>
+        <span className="obsidian-md-tool-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="obsidian-md-tool-btn"
+          title="Heading 2"
+          aria-label="Heading 2"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => runAction((v) => toggleHeading(v, 2))}
+        >
+          <RiH2 />
+        </button>
+        <button
+          type="button"
+          className="obsidian-md-tool-btn"
+          title="Heading 3"
+          aria-label="Heading 3"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => runAction((v) => toggleHeading(v, 3))}
+        >
+          <RiH3 />
+        </button>
+        <span className="obsidian-md-tool-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="obsidian-md-tool-btn"
+          title="Bullet list"
+          aria-label="Bullet list"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => runAction((v) => toggleList(v, false))}
+        >
+          <RiListUnordered />
+        </button>
+        <button
+          type="button"
+          className="obsidian-md-tool-btn"
+          title="Numbered list"
+          aria-label="Numbered list"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => runAction((v) => toggleList(v, true))}
+        >
+          <RiListOrdered />
+        </button>
+        <span className="obsidian-md-tool-sep" aria-hidden="true" />
+        <button
+          type="button"
+          className="obsidian-md-tool-btn"
+          title="Insert link (Ctrl+K)"
+          aria-label="Insert link"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => runAction((v) => insertLink(v))}
+        >
+          <RiLink />
+        </button>
+      </div>
+      <div ref={hostRef} className="obsidian-md-editor" />
+    </div>
+  );
 }

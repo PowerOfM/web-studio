@@ -1,9 +1,15 @@
 import type {
+  AiLogStatus,
+  AiSessionLogRecord,
   BranchStatus,
+  CreateAiSessionLogRequest,
+  LlmSettingsPublic,
   SaveDraftRequest,
+  SaveLlmSettingsRequest,
   SiteAccessRecord,
   SiteRecord,
   SiteWithPermission,
+  TestLlmSettingsResponse,
   UserRecord,
   WorkspacePayload,
 } from "../../shared/types";
@@ -70,6 +76,14 @@ export const api = {
       `/api/sites/${encodeURIComponent(siteId)}/sync`,
       { method: "POST" }
     ),
+  recordAiSessionLog: (siteId: string, payload: CreateAiSessionLogRequest) =>
+    jsonFetch<{ id: string }>(
+      `/api/sites/${encodeURIComponent(siteId)}/ai/logs`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
 
   // Admin endpoints
   getAdminOverview: () =>
@@ -77,7 +91,30 @@ export const api = {
       users: UserRecord[];
       sites: SiteRecord[];
       siteAccess: SiteAccessRecord[];
+      llmSettings: LlmSettingsPublic;
     }>("/api/admin/overview"),
+  saveLlmSettings: (input: SaveLlmSettingsRequest) =>
+    jsonFetch<{ llmSettings: LlmSettingsPublic }>("/api/admin/llm-settings", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  testLlmSettings: (input?: Partial<SaveLlmSettingsRequest>) =>
+    jsonFetch<TestLlmSettingsResponse>("/api/admin/llm-settings/test", {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    }),
+  listAiLogs: (params?: { siteId?: string; status?: AiLogStatus; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.siteId) qs.set("siteId", params.siteId);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const q = qs.toString();
+    return jsonFetch<{ logs: AiSessionLogRecord[] }>(
+      `/api/admin/ai-logs${q ? `?${q}` : ""}`
+    );
+  },
+  clearAiLogs: () =>
+    jsonFetch<{ ok: boolean }>("/api/admin/ai-logs", { method: "DELETE" }),
   upsertUser: (input: {
     id?: string;
     email: string;

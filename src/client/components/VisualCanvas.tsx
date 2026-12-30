@@ -1,5 +1,18 @@
+import {
+  RiCheckLine,
+  RiExternalLinkLine,
+  RiMacbookLine,
+  RiRefreshLine,
+  RiSettings3Line,
+  RiSmartphoneLine,
+  RiTabletLine,
+} from "@remixicon/react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { SiteWithPermission, VfsFile } from "../../shared/types";
+import type {
+  ManifestPage,
+  SiteWithPermission,
+  VfsFile,
+} from "../../shared/types";
 import {
   buildIframePatches,
   buildLiveCollectionSyncPayload,
@@ -7,6 +20,12 @@ import {
   readValueByEditKey,
 } from "../lib/vfs";
 import { ObsidianMarkdownEditor } from "./ObsidianMarkdownEditor";
+
+const DESKTOP_MIN_WIDTH = 1366;
+const TABLET_WIDTH = 860;
+const MOBILE_WIDTH = 390;
+const MOBILE_HEIGHT = 844;
+const MOBILE_FRAME_BORDER = 12; // 6px bezel on each side
 
 export function normalizePagePath(rawPath: string): string {
   if (!rawPath) return "/";
@@ -20,9 +39,9 @@ export function normalizePagePath(rawPath: string): string {
 
 interface Props {
   site: SiteWithPermission;
+  pages: ManifestPage[];
   hasDraftBranch: boolean;
   currentPagePath: string;
-  viewport: "desktop" | "tablet" | "mobile";
   interactionMode: "edit" | "navigate";
   workingFiles: Record<string, VfsFile>;
   baseFiles: Record<string, VfsFile>;
@@ -36,9 +55,9 @@ interface Props {
 
 export function VisualCanvas({
   site,
+  pages,
   hasDraftBranch,
   currentPagePath,
-  viewport,
   interactionMode,
   workingFiles,
   baseFiles,
@@ -50,6 +69,12 @@ export function VisualCanvas({
   onOpenCollection,
 }: Props) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+
+  const [viewport, setViewport] = useState<"desktop" | "tablet" | "mobile">(
+    "desktop"
+  );
   const [bridgeReady, setBridgeReady] = useState(false);
   const [iframeEditables, setIframeEditables] = useState<
     Array<{ editKey: string; editType: string }>
@@ -59,6 +84,8 @@ export function VisualCanvas({
     null
   );
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
   const [committedIframePath, setCommittedIframePath] = useState(() =>
     normalizePagePath(currentPagePath)
@@ -81,6 +108,53 @@ export function VisualCanvas({
     setActiveOrigin(defaultOrigin);
   }, [defaultOrigin]);
 
+  // Measure available canvas stage area so Desktop/Tablet modes scale cleanly to fit
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const update = () => {
+      const style = window.getComputedStyle(el);
+      const padX =
+        parseFloat(style.paddingLeft || "0") +
+        parseFloat(style.paddingRight || "0");
+      const padY =
+        parseFloat(style.paddingTop || "0") +
+        parseFloat(style.paddingBottom || "0");
+      setStageSize({
+        width: Math.max(0, el.clientWidth - padX),
+        height: Math.max(0, el.clientHeight - padY),
+      });
+    };
+
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Close preview settings popover on outside click or Escape
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        settingsRef.current &&
+        !settingsRef.current.contains(e.target as Node)
+      ) {
+        setSettingsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSettingsOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [settingsOpen]);
+
   useEffect(() => {
     const norm = normalizePagePath(currentPagePath);
     if (iframeReportedPathRef.current === norm) {
@@ -93,7 +167,7 @@ export function VisualCanvas({
   useEffect(() => {
     function handleMessage(event: MessageEvent) {
       const msg = event.data;
-      if (!msg || msg.source !== "web-editor-bridge") return;
+      if (!msg || msg.source !== "web-studio-bridge") return;
 
       if (msg.type === "BRIDGE_READY") {
         setBridgeReady(true);
@@ -155,7 +229,7 @@ export function VisualCanvas({
   useEffect(() => {
     if (!bridgeReady || !iframeRef.current?.contentWindow) return;
     iframeRef.current.contentWindow.postMessage(
-      { target: "web-editor-bridge", type: "SET_MODE", mode: interactionMode },
+      { target: "web-studio-bridge", type: "SET_MODE", mode: interactionMode },
       "*"
     );
   }, [bridgeReady, interactionMode]);
@@ -164,7 +238,6 @@ export function VisualCanvas({
     if (!bridgeReady || !iframeRef.current?.contentWindow) return;
     const win = iframeRef.current.contentWindow;
 
-    // 1. Sync dynamic collection order/additions/deletions (Teachers, Curriculum, Calendar) first
     const collections = buildLiveCollectionSyncPayload(
       workingFiles,
       localImageDataUrls,
@@ -172,14 +245,13 @@ export function VisualCanvas({
     );
     win.postMessage(
       {
-        target: "web-editor-bridge",
+        target: "web-studio-bridge",
         type: "SYNC_COLLECTIONS",
         collections,
       },
       "*"
     );
 
-    // 2. Patch inline fields & conditional blocks
     const patches = buildIframePatches(
       workingFiles,
       iframeEditables,
@@ -195,7 +267,7 @@ export function VisualCanvas({
     if (patches.length > 0 || Object.keys(conditions).length > 0) {
       win.postMessage(
         {
-          target: "web-editor-bridge",
+          target: "web-studio-bridge",
           type: "APPLY_PATCHES",
           patches,
           conditions,
@@ -204,7 +276,6 @@ export function VisualCanvas({
       );
     }
 
-    // Live-sync Gallery grid using explicit drag-and-drop order from src/data/gallery.json#images
     if (normalizePagePath(currentPagePath) === "/gallery") {
       const galleryPaths = getOrderedGalleryRepoPaths(
         workingFiles,
@@ -223,7 +294,7 @@ export function VisualCanvas({
         return { repoPath, publicUrl, previewSrc };
       });
       win.postMessage(
-        { target: "web-editor-bridge", type: "SYNC_GALLERY", items },
+        { target: "web-studio-bridge", type: "SYNC_GALLERY", items },
         "*"
       );
     }
@@ -233,7 +304,7 @@ export function VisualCanvas({
       if (baseFiles[path]?.content !== file.content) {
         win.postMessage(
           {
-            target: "web-editor-bridge",
+            target: "web-studio-bridge",
             type: "APPLY_CSS",
             path,
             cssText: file.content,
@@ -255,20 +326,91 @@ export function VisualCanvas({
   ]);
 
   const normalizedOrigin = (activeOrigin || "").replace(/\/$/, "");
+  const normalizedCurrentPath = normalizePagePath(currentPagePath);
+  const fullPreviewUrl = normalizedOrigin
+    ? `${normalizedOrigin}${normalizedCurrentPath}`
+    : "";
   const iframeSrc = normalizedOrigin
     ? `${normalizedOrigin}${committedIframePath}${committedIframePath.includes("?") ? "&" : "?"}_we=${reloadNonce}`
     : "";
 
-  const viewportWidth =
-    viewport === "mobile"
-      ? "390px"
-      : viewport === "tablet"
-        ? "860px"
-        : "100%";
+  // Compute responsive auto-scaling so Desktop mode truly renders at desktop width (>=1366px)
+  const frameLayout = useMemo(() => {
+    const availW = stageSize.width;
+    const availH = stageSize.height;
+
+    if (viewport === "desktop") {
+      if (availW > 0 && availW < DESKTOP_MIN_WIDTH) {
+        const scale = availW / DESKTOP_MIN_WIDTH;
+        return {
+          wrapWidth: `${availW}px`,
+          wrapHeight: availH > 0 ? `${availH}px` : "100%",
+          iframeWidth: `${DESKTOP_MIN_WIDTH}px`,
+          iframeHeight: availH > 0 ? `${Math.ceil(availH / scale)}px` : "100%",
+          scale,
+          virtualWidth: DESKTOP_MIN_WIDTH,
+        };
+      }
+      return {
+        wrapWidth: "100%",
+        wrapHeight: "100%",
+        iframeWidth: "100%",
+        iframeHeight: "100%",
+        scale: 1,
+        virtualWidth: availW || DESKTOP_MIN_WIDTH,
+      };
+    }
+
+    if (viewport === "mobile") {
+      const innerAvailW = Math.max(0, availW - MOBILE_FRAME_BORDER);
+      const innerAvailH = Math.max(0, availH - MOBILE_FRAME_BORDER);
+      const scaleW = innerAvailW > 0 ? innerAvailW / MOBILE_WIDTH : 1;
+      const scaleH = innerAvailH > 0 ? innerAvailH / MOBILE_HEIGHT : 1;
+      const scale = Math.min(1, scaleW, scaleH);
+      return {
+        wrapWidth: `${Math.round(MOBILE_WIDTH * scale)}px`,
+        wrapHeight: `${Math.round(MOBILE_HEIGHT * scale)}px`,
+        iframeWidth: `${MOBILE_WIDTH}px`,
+        iframeHeight: `${MOBILE_HEIGHT}px`,
+        scale,
+        virtualWidth: MOBILE_WIDTH,
+      };
+    }
+
+    const targetW = TABLET_WIDTH;
+    if (availW > 0 && availW < targetW) {
+      const scale = availW / targetW;
+      return {
+        wrapWidth: `${availW}px`,
+        wrapHeight: availH > 0 ? `${availH}px` : "100%",
+        iframeWidth: `${targetW}px`,
+        iframeHeight: availH > 0 ? `${Math.ceil(availH / scale)}px` : "100%",
+        scale,
+        virtualWidth: targetW,
+      };
+    }
+
+    return {
+      wrapWidth: `${targetW}px`,
+      wrapHeight: "100%",
+      iframeWidth: "100%",
+      iframeHeight: "100%",
+      scale: 1,
+      virtualWidth: targetW,
+    };
+  }, [viewport, stageSize]);
 
   const isLocalPreview =
     site.previewUrl.includes("localhost") ||
     site.previewUrl.includes("127.0.0.1");
+
+  const hasMultipleOrigins = Boolean(
+    site.previewUrl && site.liveUrl && site.previewUrl !== site.liveUrl
+  );
+
+  const isKnownPage = pages.some(
+    (p) => normalizePagePath(p.path) === normalizedCurrentPath
+  );
 
   const activeMdValue = activeMarkdownKey
     ? String(readValueByEditKey(workingFiles, activeMarkdownKey) ?? "")
@@ -277,68 +419,218 @@ export function VisualCanvas({
   return (
     <div className="canvas-area">
       <div className="canvas-url-strip">
-        <div className="url-pill">
-          <span
-            className={`status-dot ${bridgeReady ? "dot-green" : "dot-amber"}`}
-            title={
-              bridgeReady
-                ? "Visual click-to-edit bridge connected"
-                : "Connecting to page preview..."
-            }
-          />
-          <code>
-            {normalizedOrigin
-              ? `${normalizedOrigin}${normalizePagePath(currentPagePath)}`
-              : "No preview URL configured"}
-          </code>
-        </div>
-        <div className="field-row">
-          {site.previewUrl &&
-            site.liveUrl &&
-            site.previewUrl !== site.liveUrl && (
-              <select
-                className="input input-xs"
-                value={activeOrigin}
-                onChange={(e) => {
-                  setBridgeReady(false);
-                  setActiveOrigin(e.target.value);
-                }}
-                title="Choose which static build backs the visual overlay"
-              >
-                <option value={site.previewUrl}>
-                  {isLocalPreview
-                    ? `Local Dev Server (${site.previewUrl})`
-                    : `Staging Draft Build (${site.previewUrl})`}
+        <div className="canvas-url-left">
+          <select
+            className="input input-xs canvas-page-select"
+            value={normalizedCurrentPath}
+            onChange={(e) => onNavigatePage(e.target.value)}
+            aria-label="Select page"
+          >
+            {pages.map((p) => {
+              const pNorm = normalizePagePath(p.path);
+              return (
+                <option key={pNorm} value={pNorm}>
+                  {p.label}
                 </option>
-                <option value={site.liveUrl}>
-                  Live Published Site ({site.liveUrl})
-                </option>
-              </select>
+              );
+            })}
+            {!isKnownPage && (
+              <option value={normalizedCurrentPath}>
+                {normalizedCurrentPath}
+              </option>
             )}
+          </select>
+
+          <div className="url-pill" title={fullPreviewUrl}>
+            <span
+              className={`status-dot ${bridgeReady ? "dot-green" : "dot-amber"}`}
+              title={
+                bridgeReady
+                  ? "Visual click-to-edit bridge connected"
+                  : "Connecting to page preview..."
+              }
+            />
+            <code className="url-text">
+              {fullPreviewUrl || "No preview URL configured"}
+            </code>
+          </div>
+        </div>
+
+        <div className="canvas-url-right">
+
+          <div className="segmented segmented-icons" role="group" aria-label="Viewport size">
+            <button
+              type="button"
+              className={viewport === "desktop" ? "active" : ""}
+              onClick={() => setViewport("desktop")}
+              title="Desktop/Laptop view"
+              aria-label="Desktop/Laptop view"
+            >
+              <RiMacbookLine /> {viewport === "desktop" ? <span>Laptop</span> : null}
+            </button>
+            <button
+              type="button"
+              className={viewport === "tablet" ? "active" : ""}
+              onClick={() => setViewport("tablet")}
+              title="Tablet view"
+              aria-label="Tablet view"
+            >
+              <RiTabletLine /> {viewport === "tablet" ? <span>Tablet</span> : null}
+            </button>
+            <button
+              type="button"
+              className={viewport === "mobile" ? "active" : ""}
+              onClick={() => setViewport("mobile")}
+              title="Mobile view"
+              aria-label="Mobile view"
+            >
+              <RiSmartphoneLine /> {viewport === "mobile" ? <span>Mobile</span> : null}
+            </button>
+          </div>
+
+          {frameLayout.scale < 0.995 && (
+            <span
+              className="scale-pill"
+              title={`Scaled down to fit ${frameLayout.virtualWidth}px ${viewport} view`}
+            >
+              {Math.round(frameLayout.scale * 100)}%
+            </span>
+          )}
+
           <button
-            className="btn btn-ghost btn-xs"
+            type="button"
+            className="btn btn-ghost btn-xs icon-btn"
             onClick={() => {
               setBridgeReady(false);
               setReloadNonce((n) => n + 1);
             }}
+            title="Reload preview"
+            aria-label="Reload preview"
           >
-            ↻ Reload
+            <RiRefreshLine />
           </button>
+
+          <div className="preview-settings-wrap" ref={settingsRef}>
+            <button
+              type="button"
+              className={`btn btn-xs icon-btn ${settingsOpen ? "btn-secondary" : "btn-ghost"}`}
+              onClick={() => setSettingsOpen((o) => !o)}
+              title="Preview settings"
+              aria-label="Preview settings"
+              aria-expanded={settingsOpen}
+            >
+              <RiSettings3Line />
+            </button>
+
+            {settingsOpen && (
+              <div className="preview-settings-popover" role="menu">
+                <div className="preview-settings-title">Preview Settings</div>
+
+                {hasMultipleOrigins && (
+                  <div className="preview-settings-section">
+                    <span className="field-label">Preview Source</span>
+                    <div className="stack-xs" style={{ marginTop: 4 }}>
+                      <label className="preview-source-option">
+                        <input
+                          type="radio"
+                          name="preview-origin"
+                          checked={activeOrigin === site.previewUrl}
+                          onChange={() => {
+                            setBridgeReady(false);
+                            setActiveOrigin(site.previewUrl);
+                            setSettingsOpen(false);
+                          }}
+                        />
+                        <div>
+                          <div className="small">
+                            <strong>
+                              {isLocalPreview
+                                ? "Local Dev Server"
+                                : "Staging Draft Build"}
+                            </strong>
+                          </div>
+                          <div className="muted tiny">{site.previewUrl}</div>
+                        </div>
+                      </label>
+                      <label className="preview-source-option">
+                        <input
+                          type="radio"
+                          name="preview-origin"
+                          checked={activeOrigin === site.liveUrl}
+                          onChange={() => {
+                            setBridgeReady(false);
+                            setActiveOrigin(site.liveUrl);
+                            setSettingsOpen(false);
+                          }}
+                        />
+                        <div>
+                          <div className="small">
+                            <strong>Live Published Site</strong>
+                          </div>
+                          <div className="muted tiny">{site.liveUrl}</div>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <div className="preview-settings-section">
+                  <div className="muted tiny">
+                    Viewport: <strong>{viewport}</strong> (
+                    {Math.round(frameLayout.virtualWidth)}px
+                    {frameLayout.scale < 0.995
+                      ? ` • scaled ${Math.round(frameLayout.scale * 100)}%`
+                      : ""}
+                    )
+                  </div>
+                </div>
+
+                {fullPreviewUrl && (
+                  <a
+                    className="btn btn-secondary btn-xs"
+                    href={fullPreviewUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => setSettingsOpen(false)}
+                    style={{ width: "100%" }}
+                  >
+                    Open in New Tab
+                    <RiExternalLinkLine />
+                  </a>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="iframe-stage">
+      <div ref={stageRef} className="iframe-stage">
         {iframeSrc ? (
-          <div className="iframe-frame-wrap" style={{ width: viewportWidth }}>
+          <div
+            className={`iframe-frame-wrap${viewport === "mobile" ? " iframe-frame-wrap--mobile" : ""}`}
+            style={{
+              width: frameLayout.wrapWidth,
+              height: frameLayout.wrapHeight,
+            }}
+          >
             <iframe
               ref={iframeRef}
               src={iframeSrc}
               title="Website Visual Preview"
               className="preview-iframe"
+              style={{
+                width: frameLayout.iframeWidth,
+                height: frameLayout.iframeHeight,
+                transform:
+                  frameLayout.scale < 0.995
+                    ? `scale(${frameLayout.scale})`
+                    : undefined,
+                transformOrigin: "top left",
+              }}
               onLoad={() => {
                 iframeRef.current?.contentWindow?.postMessage(
                   {
-                    target: "web-editor-bridge",
+                    target: "web-studio-bridge",
                     type: "SET_MODE",
                     mode: interactionMode,
                   },
@@ -353,13 +645,12 @@ export function VisualCanvas({
             <p className="muted">
               Set the website&rsquo;s Live URL (e.g.{" "}
               <code>https://escolaportuguesavancouver.ca</code>) in the Admin
-              Panel so Web Editor can overlay visual edits on the static site.
+              Panel so Web Studio can overlay visual edits on the static site.
             </p>
           </div>
         )}
       </div>
 
-      {/* Hovering Obsidian-Style Live Preview Markdown Popover */}
       {activeMarkdownKey && (
         <div
           className="modal-backdrop"
@@ -383,7 +674,8 @@ export function VisualCanvas({
                 className="btn btn-primary btn-sm"
                 onClick={() => setActiveMarkdownKey(null)}
               >
-                ✓ Done
+                <RiCheckLine />
+                Done
               </button>
             </div>
             <ObsidianMarkdownEditor

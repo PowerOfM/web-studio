@@ -1,4 +1,4 @@
-import type { WebEditorManifest } from "./types";
+import type { WebStudioManifest } from "./types";
 
 const DEFAULT_PROTECTED = [
   "package.json",
@@ -21,7 +21,7 @@ const DEFAULT_EDITABLE_PREFIXES = [
   "src/components/",
   "src/layouts/",
   "public/assets/",
-  ".web-editor.json",
+  ".web-studio.json",
 ];
 
 export function normalizeRepoPath(rawPath: string): string {
@@ -40,7 +40,7 @@ export function normalizeRepoPath(rawPath: string): string {
 
 export function isPathEditable(
   rawPath: string,
-  manifest?: WebEditorManifest | null
+  manifest?: WebStudioManifest | null
 ): boolean {
   let path: string;
   try {

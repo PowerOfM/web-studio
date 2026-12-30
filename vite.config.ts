@@ -33,7 +33,7 @@ function parseDevVars(root: string): Record<string, string> {
 
 function localHonoDevPlugin(): Plugin {
   return {
-    name: "web-editor-hono-dev",
+    name: "web-studio-hono-dev",
     configureServer(server) {
       const root = server.config.root;
       const localDataFile = path.join(root, ".local-data", "db.json");
@@ -62,13 +62,6 @@ function localHonoDevPlugin(): Plugin {
         GITHUB_APP_ID: devVars.GITHUB_APP_ID || "",
         GITHUB_APP_PRIVATE_KEY: devVars.GITHUB_APP_PRIVATE_KEY || "",
         GITHUB_PAT: devVars.GITHUB_PAT || "",
-        LLM_BASE_URL:
-          devVars.LLM_BASE_URL || "https://api.fireworks.ai/inference/v1",
-        LLM_API_KEY: devVars.LLM_API_KEY || "",
-        LLM_DEFAULT_MODEL:
-          devVars.LLM_DEFAULT_MODEL ||
-          "accounts/fireworks/models/deepseek-v3",
-        LLM_ALLOWED_MODELS: devVars.LLM_ALLOWED_MODELS || "",
         DEV_BYPASS_AUTH: devVars.DEV_BYPASS_AUTH ?? "true",
       };
 
