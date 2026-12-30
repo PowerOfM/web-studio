@@ -470,8 +470,123 @@
   }
 
   /**
-   * Delegates live collection DOM synchronization to optional site-specific renderers
-   * registered on window.__WEB_STUDIO_SITE__.collectionRenderers.
+   * Rewrites data-edit / data-edit-item attributes on a cloned item node
+   * from oldItemKey (e.g. "src/data/events/01-old.md" or "src/data/list.json#0")
+   * to newItemKey so newly added items inherit the page's exact HTML & CSS.
+   */
+  function rewriteClonedItemKeys(node, oldItemKey, newItemKey) {
+    node.setAttribute("data-edit-item", newItemKey);
+    const oldIsIndex = oldItemKey.includes("#");
+    const targets = [
+      ...(node.hasAttribute("data-edit") ? [node] : []),
+      ...Array.from(node.querySelectorAll("[data-edit]")),
+    ];
+    targets.forEach((el) => {
+      const editAttr = el.getAttribute("data-edit");
+      if (!editAttr) return;
+      if (oldIsIndex) {
+        if (editAttr === oldItemKey || editAttr.startsWith(oldItemKey + ".")) {
+          el.setAttribute(
+            "data-edit",
+            newItemKey + editAttr.slice(oldItemKey.length)
+          );
+        }
+      } else if (editAttr.startsWith(oldItemKey + "#")) {
+        el.setAttribute(
+          "data-edit",
+          newItemKey + editAttr.slice(oldItemKey.length)
+        );
+      }
+    });
+  }
+
+  /**
+   * Generic DOM fallback for any [data-edit-collection="<id>"] container without
+   * a site-specific renderer: reorders existing [data-edit-item] nodes in place,
+   * removes deleted items, and clones a sibling (or <template data-edit-template>)
+   * for newly added items. Field values on cloned items are populated by APPLY_PATCHES.
+   */
+  function syncGenericCollectionContainer(container, items) {
+    if (!container || (activeEditEl && container.contains(activeEditEl))) {
+      return false;
+    }
+
+    const existingNodes = Array.from(
+      container.querySelectorAll("[data-edit-item]")
+    ).filter((el) => el.closest("[data-edit-collection]") === container);
+
+    const existingMap = new Map();
+    existingNodes.forEach((el) => {
+      const key = el.getAttribute("data-edit-item");
+      if (key && !existingMap.has(key)) existingMap.set(key, el);
+    });
+
+    // Capture a reusable template node on first sync (survives deleting all items)
+    if (!container.__wsItemTemplate) {
+      const tpl = container.querySelector(":scope > template[data-edit-template]");
+      if (tpl && tpl.content && tpl.content.firstElementChild) {
+        container.__wsItemTemplate = tpl.content.firstElementChild.cloneNode(true);
+      } else if (existingNodes.length > 0) {
+        container.__wsItemTemplate = existingNodes[0].cloneNode(true);
+      }
+    }
+
+    const itemParent =
+      existingNodes.length > 0
+        ? existingNodes[0].parentElement || container
+        : container;
+    const templateNode = container.__wsItemTemplate || null;
+    const templateKey = templateNode
+      ? templateNode.getAttribute("data-edit-item") || ""
+      : "";
+
+    const desiredKeys = items
+      .map((it) => (it && (it.itemKey || it.filePath)) || "")
+      .filter(Boolean);
+
+    // Nothing to reconcile if no nodes exist and no template is available
+    if (existingNodes.length === 0 && !templateNode) return false;
+
+    const currentOrder = existingNodes.map(
+      (el) => el.getAttribute("data-edit-item") || ""
+    );
+    const sameOrderAndKeys =
+      currentOrder.length === desiredKeys.length &&
+      currentOrder.every((k, i) => k === desiredKeys[i]);
+    if (sameOrderAndKeys) return false;
+
+    const nextNodes = [];
+    desiredKeys.forEach((key) => {
+      if (existingMap.has(key)) {
+        nextNodes.push(existingMap.get(key));
+      } else if (templateNode && templateKey) {
+        const clone = templateNode.cloneNode(true);
+        rewriteClonedItemKeys(clone, templateKey, key);
+        nextNodes.push(clone);
+      }
+    });
+
+    // Remove stale nodes that are no longer in items
+    const desiredSet = new Set(desiredKeys);
+    existingNodes.forEach((el) => {
+      const k = el.getAttribute("data-edit-item") || "";
+      if (!desiredSet.has(k) && el.parentElement) {
+        el.parentElement.removeChild(el);
+      }
+    });
+
+    // Append in desired order (moves existing nodes without destroying listeners/styles)
+    nextNodes.forEach((node) => {
+      itemParent.appendChild(node);
+    });
+
+    return true;
+  }
+
+  /**
+   * Synchronizes live collections from Web Studio.
+   * Uses an optional site-specific renderer from window.__WEB_STUDIO_SITE__.collectionRenderers
+   * when registered; otherwise falls back to generic DOM reorder/delete/clone sync.
    */
   function syncDynamicCollections(payload) {
     if (!payload) return;
@@ -483,14 +598,38 @@
       activeEditEl,
     };
 
-    Object.keys(renderers).forEach((key) => {
+    Object.keys(payload).forEach((key) => {
       const items = payload[key];
-      const renderFn = renderers[key];
-      if (!Array.isArray(items) || typeof renderFn !== "function") return;
+      if (!Array.isArray(items)) return;
+
       const sig = JSON.stringify(items);
       if (sig === lastCollectionSigs[key]) return;
-      if (renderFn(items, ctx)) {
-        lastCollectionSigs[key] = sig;
+
+      const renderFn = renderers[key];
+      if (typeof renderFn === "function") {
+        if (renderFn(items, ctx)) {
+          lastCollectionSigs[key] = sig;
+          domReplaced = true;
+        }
+        return;
+      }
+
+      // Skip helper keys (like calendarGroups) and gallery (handled by SYNC_GALLERY)
+      if (key === "gallery" || key.endsWith("Groups")) return;
+
+      const containers = document.querySelectorAll(
+        `[data-edit-collection="${CSS.escape(key)}"]`
+      );
+      if (!containers.length) return;
+
+      let containerChanged = false;
+      containers.forEach((container) => {
+        if (syncGenericCollectionContainer(container, items)) {
+          containerChanged = true;
+        }
+      });
+      lastCollectionSigs[key] = sig;
+      if (containerChanged) {
         domReplaced = true;
       }
     });

@@ -9,6 +9,7 @@ import {
 } from "@remixicon/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  ManifestCollection,
   ManifestPage,
   SiteWithPermission,
   VfsFile,
@@ -40,6 +41,7 @@ export function normalizePagePath(rawPath: string): string {
 interface Props {
   site: SiteWithPermission;
   pages: ManifestPage[];
+  collections?: ManifestCollection[];
   hasDraftBranch: boolean;
   currentPagePath: string;
   interactionMode: "edit" | "navigate";
@@ -56,6 +58,7 @@ interface Props {
 export function VisualCanvas({
   site,
   pages,
+  collections: manifestCollections,
   hasDraftBranch,
   currentPagePath,
   interactionMode,
@@ -241,7 +244,8 @@ export function VisualCanvas({
     const collections = buildLiveCollectionSyncPayload(
       workingFiles,
       localImageDataUrls,
-      activeOrigin
+      activeOrigin,
+      manifestCollections
     );
     win.postMessage(
       {
@@ -323,6 +327,7 @@ export function VisualCanvas({
     mediaPaths,
     currentPagePath,
     activeOrigin,
+    manifestCollections,
   ]);
 
   const normalizedOrigin = (activeOrigin || "").replace(/\/$/, "");

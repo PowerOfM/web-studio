@@ -169,6 +169,68 @@ describe("Browser Virtual File System (JSON + Markdown frontmatter)", () => {
       "Aurélia",
       "Rosa",
     ]);
+
+    // Verify generic manifest-driven collection sync (e.g. Events & Photo Albums) + YAML array round-trip
+    const eventMd = [
+      "---",
+      'title: "Festa de Natal"',
+      "draft: true",
+      'date: "2026-12-12"',
+      'image: "/assets/gallery/cover.jpeg"',
+      "photos:",
+      '  - "/assets/gallery/p1.jpeg"',
+      '  - "/assets/gallery/p2.jpeg"',
+      "---",
+      "",
+      "Hello **families**!",
+      "",
+    ].join("\n");
+    const parsedEvent = parseMarkdownWithFrontmatter(eventMd);
+    expect(parsedEvent.frontmatter.draft).toBe(true);
+    expect(parsedEvent.frontmatter.photos).toEqual([
+      "/assets/gallery/p1.jpeg",
+      "/assets/gallery/p2.jpeg",
+    ]);
+    const serializedEvent = serializeMarkdownWithFrontmatter(parsedEvent);
+    expect(parseMarkdownWithFrontmatter(serializedEvent).frontmatter.photos).toEqual([
+      "/assets/gallery/p1.jpeg",
+      "/assets/gallery/p2.jpeg",
+    ]);
+
+    const eventsPayload = buildLiveCollectionSyncPayload(
+      {
+        "src/data/events/01-festa-de-natal.md": {
+          path: "src/data/events/01-festa-de-natal.md",
+          encoding: "utf-8",
+          content: eventMd,
+        },
+      },
+      {},
+      "https://escolaportuguesavancouver.ca",
+      [
+        {
+          id: "events",
+          label: "Events & Photo Albums",
+          type: "directory-markdown",
+          directory: "src/data/events",
+          fields: [
+            { name: "title", label: "Title", type: "text" },
+            { name: "image", label: "Cover", type: "image" },
+            { name: "photos", label: "Album", type: "image-list" },
+          ],
+        },
+      ]
+    );
+    expect(eventsPayload.events).toHaveLength(1);
+    expect(eventsPayload.events[0].title).toBe("Festa de Natal");
+    expect(eventsPayload.events[0].draft).toBe(true);
+    expect(eventsPayload.events[0].photos).toEqual([
+      "/assets/gallery/p1.jpeg",
+      "/assets/gallery/p2.jpeg",
+    ]);
+    expect(eventsPayload.events[0].previewImage).toBe(
+      "https://escolaportuguesavancouver.ca/assets/gallery/cover.jpeg"
+    );
     expect(syncPayload.teachers[0].isMarkdown).toBe(true);
     expect(syncPayload.teachers[0].renderedBioHtml).toContain("<strong>A</strong>");
 

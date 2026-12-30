@@ -60,6 +60,7 @@ export interface ManifestField {
     | "html"
     | "markdown"
     | "image"
+    | "image-list"
     | "boolean"
     | "date"
     | "select"

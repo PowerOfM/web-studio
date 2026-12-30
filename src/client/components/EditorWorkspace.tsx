@@ -692,6 +692,7 @@ export function EditorWorkspace({ siteId }: Props) {
           <VisualCanvas
             site={workspace.site}
             pages={liveManifest.pages}
+            collections={liveManifest.collections}
             hasDraftBranch={Boolean(branchStatus?.hasDraftBranch)}
             currentPagePath={normalizedCurrentPath}
             interactionMode={interactionMode}

@@ -1,4 +1,4 @@
-import type { VfsFile } from "../../shared/types";
+import type { ManifestCollection, VfsFile } from "../../shared/types";
 import { renderMarkdownToHtml } from "./markdown";
 
 export interface ParsedMarkdownDoc {
@@ -16,24 +16,60 @@ export function parseMarkdownWithFrontmatter(raw: string): ParsedMarkdownDoc {
   const body = match[2].replace(/^\n/, "");
   const frontmatter: Record<string, any> = {};
 
+  const unquote = (rawVal: string) => {
+    const t = rawVal.trim();
+    if (
+      (t.startsWith('"') && t.endsWith('"')) ||
+      (t.startsWith("'") && t.endsWith("'"))
+    ) {
+      return t.slice(1, -1).replace(/\\"/g, '"');
+    }
+    return t;
+  };
+
+  let currentArrayKey: string | null = null;
+
   for (const line of yamlBlock.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
+
+    // YAML sequence item under the current array key: `  - "value"`
+    if (currentArrayKey && /^-\s+/.test(trimmed)) {
+      const itemVal = unquote(trimmed.replace(/^-\s+/, ""));
+      if (!Array.isArray(frontmatter[currentArrayKey])) {
+        frontmatter[currentArrayKey] = [];
+      }
+      frontmatter[currentArrayKey].push(itemVal);
+      continue;
+    }
+
+    currentArrayKey = null;
     const colon = trimmed.indexOf(":");
     if (colon === -1) continue;
     const key = trimmed.slice(0, colon).trim();
     let val = trimmed.slice(colon + 1).trim();
-    if (
+
+    if (val === "") {
+      // May be followed by indented `- item` lines
+      frontmatter[key] = "";
+      currentArrayKey = key;
+    } else if (val === "[]") {
+      frontmatter[key] = [];
+    } else if (val.startsWith("[") && val.endsWith("]")) {
+      const inner = val.slice(1, -1).trim();
+      frontmatter[key] = inner
+        ? inner.split(",").map((part) => unquote(part))
+        : [];
+    } else if (
       (val.startsWith('"') && val.endsWith('"')) ||
       (val.startsWith("'") && val.endsWith("'"))
     ) {
-      val = val.slice(1, -1).replace(/\\"/g, '"');
-      frontmatter[key] = val;
+      frontmatter[key] = unquote(val);
     } else if (val === "true") {
       frontmatter[key] = true;
     } else if (val === "false") {
       frontmatter[key] = false;
-    } else if (val !== "" && !Number.isNaN(Number(val))) {
+    } else if (!Number.isNaN(Number(val))) {
       frontmatter[key] = Number(val);
     } else {
       frontmatter[key] = val;
@@ -53,6 +89,13 @@ export function serializeMarkdownWithFrontmatter(
     return `${doc.body.trim()}\n`;
   }
   const yamlLines = entries.map(([k, v]) => {
+    if (Array.isArray(v)) {
+      if (v.length === 0) return `${k}: []`;
+      const items = v
+        .map((item) => `  - "${String(item ?? "").replace(/"/g, '\\"')}"`)
+        .join("\n");
+      return `${k}:\n${items}`;
+    }
     if (typeof v === "boolean" || typeof v === "number") {
       return `${k}: ${v}`;
     }
@@ -380,17 +423,22 @@ const MONTHS = [
 ];
 
 /**
- * Builds live collection payloads (teachers, curriculum, calendarGroups) from VFS
- * so reordering, adding, or deleting collection items immediately updates the preview DOM.
+ * Builds live collection payloads dynamically from `.web-studio.json` manifest collections
+ * (with a fallback for legacy callers that don't pass collections).
+ * Every `directory-markdown`, `directory-json`, and `json-array` collection is emitted
+ * under `payload[collection.id]` so both custom renderers and the generic bridge fallback
+ * immediately reflect edits, additions, deletions, and reordering in the preview iframe.
  */
 export function buildLiveCollectionSyncPayload(
   workingFiles: Record<string, VfsFile>,
   localImageDataUrls: Record<string, string>,
-  previewOrigin: string
-) {
+  previewOrigin: string,
+  collections?: ManifestCollection[]
+): Record<string, any[]> {
   const cleanOrigin = (previewOrigin || "").replace(/\/$/, "");
   const resolveImage = (imgPath?: string) => {
-    if (!imgPath) return "";
+    if (!imgPath || typeof imgPath !== "string") return "";
+    if (/^(https?:|data:|blob:)/i.test(imgPath)) return imgPath;
     const repoPath = imgPath.startsWith("public/")
       ? imgPath
       : `public${imgPath.startsWith("/") ? imgPath : `/${imgPath}`}`;
@@ -398,110 +446,179 @@ export function buildLiveCollectionSyncPayload(
     return cleanOrigin ? `${cleanOrigin}${imgPath}` : imgPath;
   };
 
-  // 1. Teachers (src/data/teachers/*.md or legacy *.json)
-  const teachers = Object.values(workingFiles)
-    .filter(
-      (f) =>
-        !f.deleted &&
-        f.path.startsWith("src/data/teachers/") &&
-        (f.path.endsWith(".md") || f.path.endsWith(".json"))
-    )
-    .sort((a, b) => a.path.localeCompare(b.path))
-    .map((f) => {
-      if (f.path.endsWith(".md")) {
-        const parsed = parseMarkdownWithFrontmatter(f.content);
-        return {
-          filePath: f.path,
-          isMarkdown: true,
-          name: parsed.frontmatter.name || "",
-          level: parsed.frontmatter.level || "",
-          image: parsed.frontmatter.image || "",
-          previewImage: resolveImage(parsed.frontmatter.image),
-          renderedBioHtml: renderMarkdownToHtml(parsed.body),
-          bio: [] as string[],
-        };
-      }
-      let data: any = {};
-      try {
-        data = JSON.parse(f.content);
-      } catch {
-        data = {};
-      }
-      return {
-        filePath: f.path,
-        isMarkdown: false,
-        name: data.name || "",
-        level: data.level || "",
-        image: data.image || "",
-        previewImage: resolveImage(data.image),
-        renderedBioHtml: "",
-        bio: Array.isArray(data.bio) ? data.bio : [],
-      };
-    });
+  const effectiveCollections: ManifestCollection[] =
+    collections && collections.length > 0
+      ? collections
+      : [
+          {
+            id: "teachers",
+            label: "Teachers",
+            type: "directory-markdown",
+            directory: "src/data/teachers",
+          },
+          {
+            id: "curriculum",
+            label: "Curriculum",
+            type: "directory-markdown",
+            directory: "src/data/curriculum",
+          },
+          {
+            id: "calendar",
+            label: "Calendar",
+            type: "json-array",
+            file: "src/data/calendar.json",
+          },
+        ];
 
-  // 2. Curriculum (src/data/curriculum/*.md)
-  const curriculum = Object.values(workingFiles)
-    .filter(
-      (f) =>
-        !f.deleted &&
-        f.path.startsWith("src/data/curriculum/") &&
-        f.path.endsWith(".md")
-    )
-    .sort((a, b) => a.path.localeCompare(b.path))
-    .map((f) => {
-      const slug = f.path.split("/").pop()!.replace(/\.md$/, "");
-      const parsed = parseMarkdownWithFrontmatter(f.content);
-      return {
-        filePath: f.path,
-        slug,
-        title: parsed.frontmatter.title || slug,
-        teacher: parsed.frontmatter.teacher || "",
-        renderedHtml: renderMarkdownToHtml(parsed.body),
-      };
-    });
+  const payload: Record<string, any[]> = {};
 
-  // 3. Calendar (src/data/calendar.json)
-  const calendarGroups: Array<{
-    label: string;
-    items: Array<{
-      index: number;
-      day: number;
-      school: boolean;
-      note?: string;
-      highlight: boolean;
-    }>;
-  }> = [];
+  for (const col of effectiveCollections) {
+    if (col.type === "media-folder") continue;
 
-  const calFile = workingFiles["src/data/calendar.json"];
-  if (calFile && !calFile.deleted) {
-    try {
-      const saturdays = JSON.parse(calFile.content);
-      if (Array.isArray(saturdays)) {
-        saturdays.forEach((s: any, index: number) => {
-          if (!s?.date) return;
-          const d = new Date(`${s.date}T12:00:00`);
-          if (Number.isNaN(d.getTime())) return;
-          const label = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
-          let group = calendarGroups.find((g) => g.label === label);
-          if (!group) {
-            group = { label, items: [] };
-            calendarGroups.push(group);
+    if (
+      (col.type === "directory-markdown" || col.type === "directory-json") &&
+      col.directory
+    ) {
+      const dirPrefix = col.directory.replace(/\/+$/, "") + "/";
+      const imageFieldNames = new Set<string>(
+        (col.fields || [])
+          .filter((f) => f.type === "image" && typeof f.name === "string")
+          .map((f) => f.name as string)
+      );
+      imageFieldNames.add("image");
+
+      const imageListFieldNames = new Set<string>(
+        (col.fields || [])
+          .filter((f) => f.type === "image-list" && typeof f.name === "string")
+          .map((f) => f.name as string)
+      );
+
+      const items = Object.values(workingFiles)
+        .filter((f) => {
+          if (f.deleted || !f.path.startsWith(dirPrefix)) return false;
+          // Direct children of directory only
+          const rel = f.path.slice(dirPrefix.length);
+          if (rel.includes("/")) return false;
+          if (col.type === "directory-json") return f.path.endsWith(".json");
+          return f.path.endsWith(".md") || f.path.endsWith(".json");
+        })
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .map((f) => {
+          const filename = f.path.split("/").pop() || f.path;
+          const slug = filename.replace(/\.(md|json)$/i, "");
+
+          if (f.path.endsWith(".md")) {
+            const parsed = parseMarkdownWithFrontmatter(f.content);
+            const fm = parsed.frontmatter || {};
+            const renderedHtml = renderMarkdownToHtml(parsed.body);
+            const item: Record<string, any> = {
+              ...fm,
+              itemKey: f.path,
+              filePath: f.path,
+              slug,
+              isMarkdown: true,
+              body: parsed.body,
+              renderedHtml,
+              renderedBioHtml: renderedHtml,
+            };
+            for (const imgField of imageFieldNames) {
+              if (typeof fm[imgField] === "string" && fm[imgField]) {
+                const resolved = resolveImage(fm[imgField]);
+                if (imgField === "image" || !item.previewImage) {
+                  item.previewImage = resolved;
+                }
+                item[`preview_${imgField}`] = resolved;
+              }
+            }
+            for (const listField of imageListFieldNames) {
+              if (Array.isArray(fm[listField])) {
+                item[`preview_${listField}`] = fm[listField].map((p: any) =>
+                  typeof p === "string" ? resolveImage(p) : ""
+                );
+              }
+            }
+            return item;
           }
-          group.items.push({
-            index,
-            day: d.getDate(),
-            school: Boolean(s.school),
-            note: s.note || "",
-            highlight: Boolean(s.highlight),
-          });
+
+          let data: Record<string, any> = {};
+          try {
+            data = JSON.parse(f.content);
+          } catch {
+            data = {};
+          }
+          const item: Record<string, any> = {
+            ...data,
+            itemKey: f.path,
+            filePath: f.path,
+            slug,
+            isMarkdown: false,
+            renderedHtml: "",
+            renderedBioHtml: "",
+          };
+          for (const imgField of imageFieldNames) {
+            if (typeof data[imgField] === "string" && data[imgField]) {
+              const resolved = resolveImage(data[imgField]);
+              if (imgField === "image" || !item.previewImage) {
+                item.previewImage = resolved;
+              }
+              item[`preview_${imgField}`] = resolved;
+            }
+          }
+          return item;
         });
+
+      payload[col.id] = items;
+    } else if (col.type === "json-array" && col.file) {
+      const arrFile = workingFiles[col.file];
+      const rawItems: any[] = [];
+      const monthGroups: Array<{ label: string; items: any[] }> = [];
+
+      if (arrFile && !arrFile.deleted) {
+        try {
+          const parsed = JSON.parse(arrFile.content);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((entry: any, index: number) => {
+              const itemKey = `${col.file}#${index}`;
+              const enriched =
+                entry && typeof entry === "object"
+                  ? { ...entry, index, itemKey }
+                  : { value: entry, index, itemKey };
+              rawItems.push(enriched);
+
+              // Also build Month-YYYY grouped helper when entries carry ISO `date`
+              if (entry && typeof entry.date === "string" && entry.date) {
+                const d = new Date(`${entry.date}T12:00:00`);
+                if (!Number.isNaN(d.getTime())) {
+                  const label = `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+                  let group = monthGroups.find((g) => g.label === label);
+                  if (!group) {
+                    group = { label, items: [] };
+                    monthGroups.push(group);
+                  }
+                  group.items.push({
+                    ...enriched,
+                    day: d.getDate(),
+                    school: Boolean(entry.school),
+                    note: entry.note || "",
+                    highlight: Boolean(entry.highlight),
+                  });
+                }
+              }
+            });
+          }
+        } catch {
+          // ignore invalid JSON during editing
+        }
       }
-    } catch {
-      // ignore invalid JSON during editing
+
+      payload[col.id] = rawItems;
+      if (monthGroups.length > 0 || col.id === "calendar") {
+        payload[`${col.id}Groups`] = monthGroups;
+      }
     }
   }
 
-  return { teachers, curriculum, calendarGroups };
+  return payload;
 }
 
 /**
