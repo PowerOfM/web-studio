@@ -22,6 +22,7 @@ import {
 } from "../src/server/crypto-jwt";
 import { createApiApp } from "../src/server/app";
 import { MemoryEditorDatabase } from "../src/server/db";
+import { GitHubRepoProvider } from "../src/server/github";
 import { LocalFsRepoProvider } from "../src/server/local-git";
 import {
   buildBoundedHistory,
@@ -833,5 +834,95 @@ describe("Stateless Web Crypto JWT & Hono API end-to-end integration", () => {
     // Respects maxChars budget from newest backwards
     const tight = buildBoundedHistory(history, 6, 14);
     expect(tight.map((m) => m.content)).toEqual(["Turn 3", "Done 3"]);
+  });
+
+  it("batches GitHub workspace file reads via GraphQL to stay well under Worker subrequest limits", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: string[] = [];
+
+    // 60 editable files + .web-studio.json (would have taken 65+ REST calls previously)
+    const treeItems = [
+      { path: ".web-studio.json", type: "blob", sha: "aaaa0000", size: 120 },
+      ...Array.from({ length: 60 }, (_, i) => ({
+        path: `src/data/item-${i}.json`,
+        type: "blob",
+        sha: `bbbb${String(i).padStart(4, "0")}`,
+        size: 64,
+      })),
+    ];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+
+      if (url.endsWith("/git/ref/heads/main")) {
+        return new Response(JSON.stringify({ object: { sha: "sha_main" } }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/git/ref/heads/editor/draft")) {
+        return new Response(JSON.stringify({ message: "Not Found" }), {
+          status: 404,
+        });
+      }
+      if (url.includes("/git/trees/sha_main?recursive=1")) {
+        return new Response(JSON.stringify({ tree: treeItems }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/git/blobs/aaaa0000")) {
+        const manifestB64 = btoa(
+          JSON.stringify({ version: 1, name: "Test Site", pages: [] })
+        );
+        return new Response(JSON.stringify({ content: manifestB64 }), {
+          status: 200,
+        });
+      }
+      if (url === "https://api.github.com/graphql") {
+        const body = JSON.parse(String(init?.body || "{}"));
+        expect(body.variables).toEqual({
+          owner: "PowerOfM",
+          repo: "escola-portguesa",
+        });
+        const repoData: Record<string, { text: string }> = {};
+        for (let i = 0; i < 60; i++) {
+          repoData[`f${i}`] = { text: JSON.stringify({ index: i }) };
+        }
+        return new Response(
+          JSON.stringify({ data: { repository: repoData } }),
+          { status: 200 }
+        );
+      }
+
+      return new Response("Unexpected URL: " + url, { status: 500 });
+    }) as any;
+
+    try {
+      const provider = new GitHubRepoProvider({ GITHUB_PAT: "ghp_test_token" });
+      const snapshot = await provider.loadWorkspace({
+        id: "s1",
+        name: "Test Site",
+        slug: "test-site",
+        repoMode: "github",
+        githubOwner: "PowerOfM",
+        githubRepo: "escola-portguesa",
+        githubInstallationId: "",
+        prodBranch: "main",
+        draftBranch: "editor/draft",
+        liveUrl: "https://example.com",
+        previewUrl: "",
+        localPath: "",
+        createdAt: new Date().toISOString(),
+      });
+
+      expect(Object.keys(snapshot.files)).toHaveLength(61);
+      expect(snapshot.files["src/data/item-59.json"].content).toBe(
+        JSON.stringify({ index: 59 })
+      );
+      // 2 refs + 1 tree + 1 manifest + 1 GraphQL batch = 5 total subrequests!
+      expect(calls).toHaveLength(5);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -105,8 +105,20 @@ export class GitHubRepoProvider implements RepoProvider {
           }
         );
         if (!instRes.ok) {
+          const errText = await instRes.text();
+          let ghMsg = "";
+          try {
+            ghMsg = (JSON.parse(errText) as { message?: string })?.message || "";
+          } catch {
+            ghMsg = errText.slice(0, 200);
+          }
+          if (instRes.status === 401) {
+            throw new Error(
+              `GitHub App authentication failed (401${ghMsg ? `: ${ghMsg}` : ""}). Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.`
+            );
+          }
           throw new Error(
-            `GitHub App is not installed on ${site.githubOwner}/${site.githubRepo} (${instRes.status})`
+            `GitHub App is not installed on ${site.githubOwner}/${site.githubRepo} (${instRes.status}${ghMsg ? `: ${ghMsg}` : ""})`
           );
         }
         const instData = (await instRes.json()) as { id: number };
@@ -176,6 +188,106 @@ export class GitHubRepoProvider implements RepoProvider {
       data = text;
     }
     return { status: res.status, ok: res.ok, data };
+  }
+
+  private async ghGraphQL<T = any>(
+    site: SiteRecord,
+    query: string,
+    variables: Record<string, any>
+  ): Promise<{ status: number; ok: boolean; data: T | null; errors?: any[] }> {
+    const token = await this.getToken(site);
+    const res = await fetch("https://api.github.com/graphql", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "web-studio-worker",
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+    const text = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    return {
+      status: res.status,
+      ok: res.ok && !parsed?.errors?.length,
+      data: parsed?.data ?? null,
+      errors: parsed?.errors,
+    };
+  }
+
+  private async fetchManifestOnly(
+    site: SiteRecord,
+    ref: string
+  ): Promise<WebStudioManifest> {
+    const res = await this.ghFetch<{ content?: string }>(
+      site,
+      `/contents/.web-studio.json?ref=${encodeURIComponent(ref)}`
+    );
+    if (res.ok && res.data?.content) {
+      try {
+        return JSON.parse(decodeBase64Utf8(res.data.content));
+      } catch {
+        // fall through to fallback manifest
+      }
+    }
+    return buildFallbackManifest(site.name);
+  }
+
+  private async fetchBlobsBatch(
+    site: SiteRecord,
+    entries: Array<{ path: string; sha: string }>
+  ): Promise<Record<string, VfsFile>> {
+    const files: Record<string, VfsFile> = {};
+    const batchSize = 100;
+
+    for (let i = 0; i < entries.length; i += batchSize) {
+      const chunk = entries.slice(i, i + batchSize);
+      const fields = chunk
+        .map((entry, idx) => {
+          const safeSha = entry.sha.replace(/[^a-fA-F0-9]/g, "");
+          return `f${idx}: object(oid: "${safeSha}") { ... on Blob { text } }`;
+        })
+        .join("\n");
+
+      const query = `query ($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+    ${fields}
+  }
+}`;
+
+      const gqlRes = await this.ghGraphQL<{
+        repository?: Record<string, { text?: string | null } | null>;
+      }>(site, query, {
+        owner: site.githubOwner,
+        repo: site.githubRepo,
+      });
+
+      if (!gqlRes.ok || !gqlRes.data?.repository) {
+        const errDetail = gqlRes.errors?.[0]?.message || `HTTP ${gqlRes.status}`;
+        throw new Error(`Failed to fetch repository files via GraphQL (${errDetail})`);
+      }
+
+      const repoObj = gqlRes.data.repository;
+      chunk.forEach((entry, idx) => {
+        const blob = repoObj[`f${idx}`];
+        if (blob && typeof blob.text === "string") {
+          files[entry.path] = {
+            path: entry.path,
+            encoding: "utf-8",
+            content: blob.text,
+            sha: entry.sha,
+          };
+        }
+      });
+    }
+
+    return files;
   }
 
   async getBranchStatus(site: SiteRecord): Promise<BranchStatus> {
@@ -252,6 +364,7 @@ export class GitHubRepoProvider implements RepoProvider {
     const allBlobs = treeRes.data.tree.filter((item) => item.type === "blob");
 
     // 1. Load .web-studio.json first if present so we apply its exact permissions
+    const files: Record<string, VfsFile> = {};
     let manifest: WebStudioManifest = buildFallbackManifest(site.name);
     const manifestEntry = allBlobs.find((b) => b.path === ".web-studio.json");
     if (manifestEntry) {
@@ -260,8 +373,15 @@ export class GitHubRepoProvider implements RepoProvider {
         `/git/blobs/${manifestEntry.sha}`
       );
       if (mRes.ok && mRes.data?.content) {
+        const decoded = decodeBase64Utf8(mRes.data.content);
+        files[".web-studio.json"] = {
+          path: ".web-studio.json",
+          encoding: "utf-8",
+          content: decoded,
+          sha: manifestEntry.sha,
+        };
         try {
-          manifest = JSON.parse(decodeBase64Utf8(mRes.data.content));
+          manifest = JSON.parse(decoded);
         } catch {
           // keep fallback manifest if malformed
         }
@@ -274,34 +394,18 @@ export class GitHubRepoProvider implements RepoProvider {
       .map((b) => b.path)
       .sort();
 
-    // 3. Fetch editable text files in parallel batches of 12
+    // 3. Batch-fetch all remaining editable text files via GitHub GraphQL (up to 100 files per request)
     const editableTextEntries = allBlobs.filter(
       (b) =>
+        b.path !== ".web-studio.json" &&
         !isBinaryAssetPath(b.path) &&
         isPathEditable(b.path, manifest) &&
         (b.size ?? 0) < 512_000
     );
 
-    const files: Record<string, VfsFile> = {};
-    const batchSize = 12;
-    for (let i = 0; i < editableTextEntries.length; i += batchSize) {
-      const chunk = editableTextEntries.slice(i, i + batchSize);
-      await Promise.all(
-        chunk.map(async (entry) => {
-          const blobRes = await this.ghFetch<{ content: string }>(
-            site,
-            `/git/blobs/${entry.sha}`
-          );
-          if (blobRes.ok && blobRes.data?.content !== undefined) {
-            files[entry.path] = {
-              path: entry.path,
-              encoding: "utf-8",
-              content: decodeBase64Utf8(blobRes.data.content),
-              sha: entry.sha,
-            };
-          }
-        })
-      );
+    if (editableTextEntries.length > 0) {
+      const batchedFiles = await this.fetchBlobsBatch(site, editableTextEntries);
+      Object.assign(files, batchedFiles);
     }
 
     return {
@@ -323,13 +427,14 @@ export class GitHubRepoProvider implements RepoProvider {
 
     let status = await this.getBranchStatus(site);
     const draftPath = encodeBranchPath(site.draftBranch);
+    const targetRef = status.hasDraftBranch ? status.draftSha : status.prodSha;
 
-    // Load manifest if needed to enforce path security
-    const currentSnapshot = await this.loadWorkspace(site);
+    // Load only .web-studio.json (1 subrequest) to enforce path security
+    const manifest = await this.fetchManifestOnly(site, targetRef);
 
     for (const change of req.changes) {
       const norm = normalizeRepoPath(change.path);
-      if (!isPathEditable(norm, currentSnapshot.manifest)) {
+      if (!isPathEditable(norm, manifest)) {
         throw new Error(`Editing path "${norm}" is not permitted by site policy`);
       }
     }
@@ -348,7 +453,11 @@ export class GitHubRepoProvider implements RepoProvider {
           `Failed to create draft branch "${site.draftBranch}" (${createRef.status})`
         );
       }
-      status = await this.getBranchStatus(site);
+      status = {
+        ...status,
+        hasDraftBranch: true,
+        draftSha: status.prodSha,
+      };
     }
 
     // Get base commit's tree SHA
