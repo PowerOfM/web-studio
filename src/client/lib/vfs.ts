@@ -564,6 +564,13 @@ export function buildLiveCollectionSyncPayload(
               item[`preview_${imgField}`] = resolved;
             }
           }
+          for (const listField of imageListFieldNames) {
+            if (Array.isArray(data[listField])) {
+              item[`preview_${listField}`] = data[listField].map((p: any) =>
+                typeof p === "string" ? resolveImage(p) : ""
+              );
+            }
+          }
           return item;
         });
 

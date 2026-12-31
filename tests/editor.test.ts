@@ -29,6 +29,11 @@ import {
   runBrowserAiAgentTurn,
 } from "../src/client/lib/ai-agent";
 import { normalizePagePath } from "../src/client/components/VisualCanvas";
+import {
+  appendUniqueImageUrls,
+  normalizeImageListValue,
+  publicUrlToRepoPath,
+} from "../src/client/components/ImageListField";
 
 describe("Path security guardrails", () => {
   it("allows editable data, page, and asset paths and blocks protected files & traversal", () => {
@@ -986,5 +991,75 @@ describe("Stateless Web Crypto JWT & Hono API end-to-end integration", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("ImageListField helpers & directory-json image-list sync", () => {
+  it("normalizes arrays, delimited strings, and empty values cleanly", () => {
+    expect(
+      normalizeImageListValue([" /assets/a.webp ", "", "/assets/b.webp"])
+    ).toEqual(["/assets/a.webp", "/assets/b.webp"]);
+    expect(
+      normalizeImageListValue("/assets/a.webp, /assets/b.webp\n/assets/c.webp")
+    ).toEqual(["/assets/a.webp", "/assets/b.webp", "/assets/c.webp"]);
+    expect(normalizeImageListValue(null)).toEqual([]);
+    expect(normalizeImageListValue(undefined)).toEqual([]);
+    expect(normalizeImageListValue("")).toEqual([]);
+  });
+
+  it("appends unique image URLs without duplicating existing entries", () => {
+    expect(
+      appendUniqueImageUrls(
+        ["/assets/a.webp", "/assets/b.webp"],
+        ["/assets/b.webp", "/assets/c.webp", "  ", "/assets/c.webp"]
+      )
+    ).toEqual(["/assets/a.webp", "/assets/b.webp", "/assets/c.webp"]);
+  });
+
+  it("maps public URLs and preserves external/data URLs", () => {
+    expect(publicUrlToRepoPath("/assets/images/a.webp")).toBe(
+      "public/assets/images/a.webp"
+    );
+    expect(publicUrlToRepoPath("public/assets/images/a.webp")).toBe(
+      "public/assets/images/a.webp"
+    );
+    expect(publicUrlToRepoPath("https://cdn.example.com/a.webp")).toBe(
+      "https://cdn.example.com/a.webp"
+    );
+  });
+
+  it("resolves preview_<field> for image-list fields in directory-json collections", () => {
+    const payload = buildLiveCollectionSyncPayload(
+      {
+        "src/data/projects/01-house.json": {
+          path: "src/data/projects/01-house.json",
+          encoding: "utf-8",
+          content: JSON.stringify({
+            title: "Modern House",
+            photos: ["/assets/images/one.webp", "/assets/images/two.webp"],
+          }),
+        },
+      },
+      { "public/assets/images/two.webp": "data:image/webp;base64,BBB" },
+      "https://example.com",
+      [
+        {
+          id: "projects",
+          label: "Projects",
+          type: "directory-json",
+          directory: "src/data/projects",
+          fields: [
+            { name: "title", label: "Title", type: "text" },
+            { name: "photos", label: "Photos", type: "image-list" },
+          ],
+        },
+      ]
+    );
+
+    expect(payload.projects).toHaveLength(1);
+    expect(payload.projects[0].preview_photos).toEqual([
+      "https://example.com/assets/images/one.webp",
+      "data:image/webp;base64,BBB",
+    ]);
   });
 });

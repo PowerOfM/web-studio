@@ -836,6 +836,13 @@
         "web-studio-active",
         editorMode === "edit"
       );
+    } else if (msg.type === "PING") {
+      notifyParent("BRIDGE_READY", {
+        pathname: window.location.pathname,
+        title: document.title,
+        editables: collectEditables(),
+        conditionKeys: collectConditions(),
+      });
     } else if (msg.type === "SYNC_COLLECTIONS") {
       syncDynamicCollections(msg.collections);
     } else if (msg.type === "APPLY_PATCHES") {

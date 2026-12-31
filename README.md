@@ -65,3 +65,18 @@ A zero-always-on-server visual WYSIWYG & AI co-editor for GitHub-hosted static w
    ```bash
    npm run cf:deploy
    ```
+
+---
+
+## Connecting a Website (Visual Bridge Snippet)
+
+All bridge-loading logic lives centrally in [`public/bridge-loader.js`](./public/bridge-loader.js). Client websites (Astro, Next.js, Eleventy, plain HTML) only need this 1-line inline gate in `<head>` (0 network requests for regular visitors outside Web Studio):
+
+```html
+<!-- Web Studio visual bridge (zero cost for regular site visitors) -->
+<script is:inline>if(window.self!==window.top){var s=document.createElement("script");s.src=(location.hostname==="localhost"||location.hostname==="127.0.0.1"?"http://localhost:5173":"https://studio.greatby.design")+"/bridge-loader.js";s.dataset.siteScript="/assets/js/web-studio-site.js";document.head.appendChild(s);}</script>
+```
+
+*(Omit `s.dataset.siteScript=...` if the site does not have a custom `web-studio-site.js`, and omit `is:inline` on non-Astro sites.)*
+
+For a complete step-by-step agent guide on structuring JSON/Markdown data files, wiring `data-edit` / `data-show-if` / collection attributes, and authoring `.web-studio.json` for a new website, see [`docs/SITE_ONBOARDING_AGENT_GUIDE.md`](./docs/SITE_ONBOARDING_AGENT_GUIDE.md).

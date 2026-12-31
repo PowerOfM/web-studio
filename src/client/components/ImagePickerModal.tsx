@@ -1,5 +1,5 @@
-import { RiCloseLine, RiUpload2Line } from "@remixicon/react";
-import { useState } from "react";
+import { RiCheckLine, RiCloseLine, RiUpload2Line } from "@remixicon/react";
+import { useEffect, useMemo, useState } from "react";
 import type { WebStudioManifest } from "../../shared/types";
 import {
   compressImageInBrowser,
@@ -9,12 +9,15 @@ import {
 interface Props {
   isOpen: boolean;
   currentSrc?: string;
+  multiple?: boolean;
+  existingValues?: string[];
   mediaPaths: string[];
   localImageDataUrls: Record<string, string>;
   previewOrigin: string;
   targetDirectory?: string;
   manifest: WebStudioManifest;
   onSelect: (publicUrlPath: string) => void;
+  onSelectMultiple?: (publicUrlPaths: string[]) => void;
   onUploadImage: (
     repoPath: string,
     compressed: CompressedImageResult
@@ -31,12 +34,15 @@ function repoPathToPublicUrl(repoPath: string): string {
 export function ImagePickerModal({
   isOpen,
   currentSrc,
+  multiple = false,
+  existingValues = [],
   mediaPaths,
   localImageDataUrls,
   previewOrigin,
   targetDirectory,
   manifest,
   onSelect,
+  onSelectMultiple,
   onUploadImage,
   onClose,
 }: Props) {
@@ -44,6 +50,17 @@ export function ImagePickerModal({
   const [uploading, setUploading] = useState(false);
   const [lastCompressionMsg, setLastCompressionMsg] = useState("");
   const [error, setError] = useState("");
+  const [pendingSelection, setPendingSelection] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (isOpen) {
+      setPendingSelection([]);
+      setError("");
+      setLastCompressionMsg("");
+    }
+  }, [isOpen]);
+
+  const existingSet = useMemo(() => new Set(existingValues), [existingValues]);
 
   if (!isOpen) return null;
 
@@ -70,14 +87,24 @@ export function ImagePickerModal({
     return `/__local_assets${pub}`;
   }
 
+  function toggleMultiSelect(pubUrl: string) {
+    setPendingSelection((prev) =>
+      prev.includes(pubUrl)
+        ? prev.filter((u) => u !== pubUrl)
+        : [...prev, pubUrl]
+    );
+  }
+
   async function handleFilesChosen(files: FileList | null) {
     if (!files || files.length === 0) return;
     setUploading(true);
     setError("");
     try {
       let lastPublicUrl = "";
+      const uploadedUrls: string[] = [];
       let totalOrig = 0;
       let totalComp = 0;
+      const usedRepoPaths = new Set(allRepoPaths);
 
       for (const file of Array.from(files)) {
         const compressed = await compressImageInBrowser(file, {
@@ -87,16 +114,33 @@ export function ImagePickerModal({
         });
         totalOrig += compressed.originalBytes;
         totalComp += compressed.compressedBytes;
-        const repoPath = `${uploadDir.replace(/\/$/, "")}/${compressed.fileName}`;
-        onUploadImage(repoPath, compressed);
+
+        let fileName = compressed.fileName;
+        let repoPath = `${uploadDir.replace(/\/$/, "")}/${fileName}`;
+        if (usedRepoPaths.has(repoPath)) {
+          const dotIdx = fileName.lastIndexOf(".");
+          const base = dotIdx !== -1 ? fileName.slice(0, dotIdx) : fileName;
+          const ext = dotIdx !== -1 ? fileName.slice(dotIdx) : ".webp";
+          fileName = `${base}-${Date.now().toString().slice(-4)}${ext}`;
+          repoPath = `${uploadDir.replace(/\/$/, "")}/${fileName}`;
+        }
+        usedRepoPaths.add(repoPath);
+
+        onUploadImage(repoPath, { ...compressed, fileName });
         lastPublicUrl = repoPathToPublicUrl(repoPath);
+        uploadedUrls.push(lastPublicUrl);
       }
 
       setLastCompressionMsg(
         `Optimized ${files.length} image(s): ${Math.round(totalOrig / 1024)} KB → ${Math.round(totalComp / 1024)} KB`
       );
 
-      if (files.length === 1 && lastPublicUrl && !isGallery) {
+      if (multiple) {
+        setPendingSelection((prev) => [
+          ...prev,
+          ...uploadedUrls.filter((u) => !prev.includes(u)),
+        ]);
+      } else if (files.length === 1 && lastPublicUrl && !isGallery) {
         onSelect(lastPublicUrl);
         onClose();
       }
@@ -112,7 +156,7 @@ export function ImagePickerModal({
       <div className="modal-card modal-lg" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h3>Choose or Upload Image</h3>
+            <h3>{multiple ? "Select or Upload Photos" : "Choose or Upload Image"}</h3>
             <span className="muted small">
               Uploads are automatically resized &amp; compressed in your browser
               before saving to <code>{uploadDir}/</code>
@@ -140,9 +184,12 @@ export function ImagePickerModal({
             <input
               type="file"
               accept="image/*"
-              multiple={isGallery}
+              multiple={multiple || isGallery}
               hidden
-              onChange={(e) => handleFilesChosen(e.target.files)}
+              onChange={(e) => {
+                handleFilesChosen(e.target.files);
+                e.target.value = "";
+              }}
             />
           </label>
         </div>
@@ -155,16 +202,24 @@ export function ImagePickerModal({
         <div className="media-grid">
           {filtered.map((repoPath) => {
             const pubUrl = repoPathToPublicUrl(repoPath);
-            const active = currentSrc === pubUrl;
+            const selectedIdx = multiple ? pendingSelection.indexOf(pubUrl) : -1;
+            const isSelected = multiple
+              ? selectedIdx !== -1
+              : currentSrc === pubUrl;
+            const isAlreadyInList = multiple && existingSet.has(pubUrl);
             const isUnsaved = Boolean(localImageDataUrls[repoPath]);
             return (
               <button
                 key={repoPath}
                 type="button"
-                className={`media-tile${active ? " active" : ""}`}
+                className={`media-tile${isSelected ? " active" : ""}${isAlreadyInList && !isSelected ? " media-tile--existing" : ""}`}
                 onClick={() => {
-                  onSelect(pubUrl);
-                  onClose();
+                  if (multiple) {
+                    toggleMultiSelect(pubUrl);
+                  } else {
+                    onSelect(pubUrl);
+                    onClose();
+                  }
                 }}
               >
                 <div className="media-thumb-wrap">
@@ -176,6 +231,15 @@ export function ImagePickerModal({
                   {isUnsaved && (
                     <span className="media-unsaved-pill">New</span>
                   )}
+                  {multiple && isSelected && (
+                    <span className="media-selected-pill">
+                      <RiCheckLine />
+                      {selectedIdx + 1}
+                    </span>
+                  )}
+                  {multiple && isAlreadyInList && !isSelected && (
+                    <span className="media-existing-pill">In list</span>
+                  )}
                 </div>
                 <span className="media-name" title={pubUrl}>
                   {repoPath.split("/").pop()}
@@ -184,6 +248,37 @@ export function ImagePickerModal({
             );
           })}
         </div>
+
+        {multiple && (
+          <div className="modal-footer">
+            <span className="muted small">
+              {pendingSelection.length > 0
+                ? `${pendingSelection.length} ${pendingSelection.length === 1 ? "photo" : "photos"} selected`
+                : "Click photos to select, or upload new ones"}
+            </span>
+            <div className="field-row">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onClose}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={pendingSelection.length === 0}
+                onClick={() => {
+                  onSelectMultiple?.(pendingSelection);
+                  onClose();
+                }}
+              >
+                Add {pendingSelection.length > 0 ? pendingSelection.length : ""}{" "}
+                {pendingSelection.length === 1 ? "Photo" : "Photos"}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

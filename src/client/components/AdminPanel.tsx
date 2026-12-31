@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import {
   RiAddLine,
   RiCheckLine,
@@ -120,8 +121,6 @@ export function AdminPanel() {
     null
   );
   const [tab, setTab] = useState<"sites" | "users" | "ai" | "logs">("sites");
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
 
   // AI Session Logs state
   const [aiLogs, setAiLogs] = useState<AiSessionLogRecord[]>([]);
@@ -142,10 +141,6 @@ export function AdminPanel() {
   });
   const [llmSaving, setLlmSaving] = useState(false);
   const [llmTesting, setLlmTesting] = useState(false);
-  const [llmTestResult, setLlmTestResult] = useState<{
-    ok: boolean;
-    text: string;
-  } | null>(null);
 
   // Conditional right-hand detail panels (null = closed)
   const [sitePanelMode, setSitePanelMode] = useState<null | "create" | "edit">(
@@ -159,7 +154,6 @@ export function AdminPanel() {
   const [userForm, setUserForm] = useState(EMPTY_USER_FORM);
 
   async function reload() {
-    setError("");
     try {
       const data = await api.getAdminOverview();
       setUsers(data.users);
@@ -188,7 +182,7 @@ export function AdminPanel() {
         });
       }
     } catch (err: any) {
-      setError(err?.message || "Failed to load admin overview");
+      toast.error(err?.message || "Failed to load admin overview");
     }
   }
 
@@ -208,7 +202,7 @@ export function AdminPanel() {
         prev && res.logs.some((l) => l.id === prev) ? prev : null
       );
     } catch (err: any) {
-      setError(err?.message || "Failed to load AI session logs");
+      toast.error(err?.message || "Failed to load AI session logs");
     } finally {
       setAiLogsLoading(false);
     }
@@ -218,15 +212,13 @@ export function AdminPanel() {
     if (!confirm("Clear all recorded AI session logs? This cannot be undone.")) {
       return;
     }
-    setError("");
-    setNotice("");
     try {
       await api.clearAiLogs();
       setAiLogs([]);
       setSelectedLogId(null);
-      setNotice("AI session logs cleared.");
+      toast.success("AI session logs cleared.");
     } catch (err: any) {
-      setError(err?.message || "Failed to clear AI session logs");
+      toast.error(err?.message || "Failed to clear AI session logs");
     }
   }
 
@@ -239,9 +231,6 @@ export function AdminPanel() {
     setTab(nextTab);
     setSitePanelMode(null);
     setUserPanelMode(null);
-    setError("");
-    setNotice("");
-    setLlmTestResult(null);
     if (nextTab === "logs") {
       loadAiLogs(logSiteFilter, logStatusFilter);
     }
@@ -342,13 +331,10 @@ export function AdminPanel() {
 
   async function handleSaveLlmSettings(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
-    setNotice("");
-    setLlmTestResult(null);
 
     const cleanedModels = normalizeModelConfigsForCompare(llmForm.modelConfigs);
     if (cleanedModels.length === 0) {
-      setError("At least one Model ID is required.");
+      toast.error("At least one Model ID is required.");
       return;
     }
     const effectiveDefault = resolveEffectiveDefaultModel(llmForm.modelConfigs);
@@ -373,11 +359,11 @@ export function AdminPanel() {
           label: m.label ?? "",
         })),
       }));
-      setNotice(
+      toast.success(
         "Global AI settings saved. The API key is encrypted at rest and takes effect immediately."
       );
     } catch (err: any) {
-      setError(err?.message || "Failed to save AI settings");
+      toast.error(err?.message || "Failed to save AI settings");
     } finally {
       setLlmSaving(false);
     }
@@ -391,8 +377,6 @@ export function AdminPanel() {
     ) {
       return;
     }
-    setError("");
-    setNotice("");
     const cleanedModels = normalizeModelConfigsForCompare(llmForm.modelConfigs);
     const effectiveDefault = resolveEffectiveDefaultModel(llmForm.modelConfigs);
     setLlmSaving(true);
@@ -406,9 +390,9 @@ export function AdminPanel() {
         modelConfigs: cleanedModels,
       });
       setLlmSettings(res.llmSettings);
-      setNotice("Stored API key cleared.");
+      toast.success("Stored API key cleared.");
     } catch (err: any) {
-      setError(err?.message || "Failed to clear API key");
+      toast.error(err?.message || "Failed to clear API key");
     } finally {
       setLlmSaving(false);
     }
@@ -427,8 +411,6 @@ export function AdminPanel() {
   );
 
   async function handleTestLlmConnection() {
-    setError("");
-    setLlmTestResult(null);
     setLlmTesting(true);
     try {
       const effectiveDefault = resolveEffectiveDefaultModel(
@@ -443,36 +425,25 @@ export function AdminPanel() {
         const unsavedHint = llmFormDirty
           ? ' — Click "Save AI Settings" below to apply to the editor!'
           : "";
-        setLlmTestResult({
-          ok: true,
-          text: `Connected to ${res.model} in ${res.latencyMs}ms (reply: "${res.reply}")${unsavedHint}`,
-        });
+        toast.success(
+          `Connected to ${res.model} in ${res.latencyMs}ms (reply: "${res.reply}")${unsavedHint}`
+        );
       } else {
-        setLlmTestResult({
-          ok: false,
-          text: res.error || "Connection test failed",
-        });
+        toast.error(res.error || "Connection test failed");
       }
     } catch (err: any) {
-      setLlmTestResult({
-        ok: false,
-        text: err?.message || "Connection test failed",
-      });
+      toast.error(err?.message || "Connection test failed");
     } finally {
       setLlmTesting(false);
     }
   }
 
   function openCreateSite() {
-    setError("");
-    setNotice("");
     setSiteForm(EMPTY_SITE_FORM);
     setSitePanelMode("create");
   }
 
   function openEditSite(site: SiteRecord) {
-    setError("");
-    setNotice("");
     setSiteForm({ ...site });
     setSitePanelMode("edit");
   }
@@ -483,15 +454,11 @@ export function AdminPanel() {
   }
 
   function openCreateUser() {
-    setError("");
-    setNotice("");
     setUserForm(EMPTY_USER_FORM);
     setUserPanelMode("create");
   }
 
   function openEditUser(u: UserRecord) {
-    setError("");
-    setNotice("");
     setUserForm({
       id: u.id,
       email: u.email,
@@ -508,39 +475,34 @@ export function AdminPanel() {
 
   async function handleSaveSite(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
-    setNotice("");
     try {
       await api.upsertSite({
         ...siteForm,
         id: siteForm.id || undefined,
       });
       closeSitePanel();
-      setNotice("Website configuration saved.");
+      toast.success("Website configuration saved.");
       await reload();
       await refreshSites();
     } catch (err: any) {
-      setError(err?.message || "Failed to save site");
+      toast.error(err?.message || "Failed to save site");
     }
   }
 
   async function handleDeleteSite(siteId: string) {
     if (!confirm("Remove this website configuration from Web Studio?")) return;
-    setError("");
     try {
       await api.deleteSite(siteId);
       if (siteForm.id === siteId) closeSitePanel();
       await reload();
       await refreshSites();
     } catch (err: any) {
-      setError(err?.message || "Failed to delete site");
+      toast.error(err?.message || "Failed to delete site");
     }
   }
 
   async function handleSaveUser(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
-    setNotice("");
     try {
       await api.upsertUser({
         id: userForm.id || undefined,
@@ -550,22 +512,21 @@ export function AdminPanel() {
       });
       const wasEdit = Boolean(userForm.id);
       closeUserPanel();
-      setNotice(wasEdit ? "User updated." : "Authorized user added.");
+      toast.success(wasEdit ? "User updated." : "Authorized user added.");
       await reload();
     } catch (err: any) {
-      setError(err?.message || "Failed to save user");
+      toast.error(err?.message || "Failed to save user");
     }
   }
 
   async function handleDeleteUser(userId: string) {
     if (!confirm("Revoke this user's access completely?")) return;
-    setError("");
     try {
       await api.deleteUser(userId);
       if (userForm.id === userId) closeUserPanel();
       await reload();
     } catch (err: any) {
-      setError(err?.message || "Failed to delete user");
+      toast.error(err?.message || "Failed to delete user");
     }
   }
 
@@ -581,7 +542,6 @@ export function AdminPanel() {
     siteId: string,
     mode: "none" | "draft" | "publish"
   ) {
-    setError("");
     try {
       if (mode === "none") {
         await api.removeSiteAccess(userId, siteId);
@@ -591,7 +551,7 @@ export function AdminPanel() {
       await reload();
       await refreshSites();
     } catch (err: any) {
-      setError(err?.message || "Failed to update site permission");
+      toast.error(err?.message || "Failed to update site permission");
     }
   }
 
@@ -674,9 +634,6 @@ export function AdminPanel() {
             )}
           </button>
         </div>
-
-        {error && <div className="banner banner-error">{error}</div>}
-        {notice && <div className="banner banner-success">{notice}</div>}
 
         {tab === "sites" ? (
           <div
@@ -1163,14 +1120,6 @@ export function AdminPanel() {
                   </p>
                 </div>
               </div>
-
-              {llmTestResult && (
-                <div
-                  className={`banner ${llmTestResult.ok ? "banner-success" : "banner-error"}`}
-                >
-                  {llmTestResult.text}
-                </div>
-              )}
 
               <form onSubmit={handleSaveLlmSettings} className="stack-form">
                 <label className="field">

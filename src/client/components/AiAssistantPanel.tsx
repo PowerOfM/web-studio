@@ -1,5 +1,4 @@
 import {
-  RiArrowLeftDoubleLine,
   RiArrowRightDoubleLine,
   RiChatNewLine,
   RiCloseLine,
@@ -22,9 +21,7 @@ import { AiFileChanges } from "./AiFileChanges";
 import { AiToolListGroup } from "./AiToolListGroup";
 
 interface Props {
-  isOpen: boolean;
-  width: number;
-  onToggleOpen: () => void;
+  onCollapse: () => void;
   siteId: string;
   manifest: WebStudioManifest;
   currentPagePath: string;
@@ -113,9 +110,7 @@ function summarizeTitle(prompt: string): string {
 }
 
 export function AiAssistantPanel({
-  isOpen,
-  width,
-  onToggleOpen,
+  onCollapse,
   siteId,
   manifest,
   currentPagePath,
@@ -474,25 +469,8 @@ export function AiAssistantPanel({
     manifest.pages.find((p) => p.path === currentPagePath)?.label ||
     currentPagePath;
 
-  if (!isOpen) {
-    return (
-      <button
-        type="button"
-        className="collapsed-panel-rail collapsed-panel-rail--right"
-        onClick={onToggleOpen}
-        title="Expand AI Assistant"
-        aria-label="Expand AI Assistant"
-      >
-        <span className="collapsed-rail-icon">
-          <RiArrowLeftDoubleLine />
-        </span>
-        <span className="collapsed-rail-label">AI Assistant</span>
-      </button>
-    );
-  }
-
   return (
-    <aside className="right-ai-panel" style={{ width }}>
+    <>
       <div className="ai-header">
         <strong>AI Assistant</strong>
         <div className="ai-header-actions">
@@ -591,7 +569,7 @@ export function AiAssistantPanel({
           <button
             type="button"
             className="btn btn-ghost btn-xs icon-btn"
-            onClick={onToggleOpen}
+            onClick={onCollapse}
             title="Collapse AI Assistant"
             aria-label="Collapse AI Assistant"
           >
@@ -786,6 +764,6 @@ export function AiAssistantPanel({
           )}
         </div>
       </form>
-    </aside>
+    </>
   );
 }

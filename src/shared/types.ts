@@ -67,6 +67,8 @@ export interface ManifestField {
     | "string-array";
   required?: boolean;
   options?: string[];
+  /** Optional target directory for image / image-list uploads (defaults to manifest.media.imagesDir) */
+  directory?: string;
 }
 
 export interface ManifestSettingsGroup {

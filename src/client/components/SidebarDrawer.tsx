@@ -20,7 +20,6 @@ import {
   RiAddLine,
   RiArrowDownSLine,
   RiArrowLeftDoubleLine,
-  RiArrowRightDoubleLine,
   RiArrowRightLine,
   RiArrowRightSLine,
   RiCloseLine,
@@ -52,15 +51,14 @@ import {
   serializeMarkdownWithFrontmatter,
   stringifyJsonPreservingStyle,
 } from "../lib/vfs";
+import { ImageListField, publicUrlToRepoPath } from "./ImageListField";
 import { ObsidianMarkdownEditor } from "./ObsidianMarkdownEditor";
 import { normalizePagePath } from "./VisualCanvas";
 
 export type DrawerTab = "settings" | "collections" | "media" | "changes";
 
 interface Props {
-  isOpen: boolean;
-  width: number;
-  onToggleOpen: () => void;
+  onCollapse: () => void;
   activeTab: DrawerTab;
   onTabChange: (tab: DrawerTab) => void;
   manifest: WebStudioManifest;
@@ -93,6 +91,11 @@ interface Props {
     currentVal: string,
     onPicked: (publicUrl: string) => void,
   ) => void;
+  onOpenMultiImagePicker: (
+    targetDir: string,
+    existingVals: string[],
+    onPickedMultiple: (publicUrls: string[]) => void,
+  ) => void;
 }
 
 function slugify(input: string): string {
@@ -114,6 +117,7 @@ function SortableAccordionItem({
   title,
   isOpen,
   sortable,
+  highlighted = false,
   onToggle,
   children,
 }: {
@@ -122,6 +126,7 @@ function SortableAccordionItem({
   title: string;
   isOpen: boolean;
   sortable: boolean;
+  highlighted?: boolean;
   onToggle: () => void;
   children?: React.ReactNode;
 }) {
@@ -147,7 +152,7 @@ function SortableAccordionItem({
       ref={setNodeRef}
       style={style}
       data-sidebar-item={id}
-      className={`accordion-card${isDragging ? " dragging" : ""}`}
+      className={`accordion-card${isDragging ? " dragging" : ""}${highlighted ? " highlighted" : ""}`}
     >
       <div className="accordion-header">
         {sortable && (
@@ -242,9 +247,7 @@ function SortableGalleryTile({
 }
 
 export function SidebarDrawer({
-  isOpen,
-  width,
-  onToggleOpen,
+  onCollapse,
   activeTab,
   onTabChange,
   manifest,
@@ -270,6 +273,7 @@ export function SidebarDrawer({
   isAdmin = false,
   onOpenCodeFile,
   onOpenImagePicker,
+  onOpenMultiImagePicker,
 }: Props) {
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const normPage = normalizePagePath(currentPagePath);
@@ -366,6 +370,7 @@ export function SidebarDrawer({
   );
 
   function resolveThumbSrc(repoPath: string): string {
+    if (/^(https?:|data:|blob:)/i.test(repoPath)) return repoPath;
     if (localImageDataUrls[repoPath]) return localImageDataUrls[repoPath];
     const pub = repoPath.startsWith("public/")
       ? repoPath.slice("public".length)
@@ -494,6 +499,8 @@ export function SidebarDrawer({
       );
     }
     if (field.type === "image") {
+      const targetDir =
+        field.directory || manifest.media?.imagesDir || "public/assets/images";
       return (
         <div className="field-row">
           <input
@@ -505,16 +512,34 @@ export function SidebarDrawer({
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() =>
-              onOpenImagePicker(
-                manifest.media?.imagesDir || "public/assets/images",
-                String(val ?? ""),
-                (picked) => onChange(picked),
+              onOpenImagePicker(targetDir, String(val ?? ""), (picked) =>
+                onChange(picked),
               )
             }
           >
             Browse
           </button>
         </div>
+      );
+    }
+    if (field.type === "image-list") {
+      const targetDir =
+        field.directory || manifest.media?.imagesDir || "public/assets/images";
+      return (
+        <ImageListField
+          value={val}
+          onChange={(nextUrls) => onChange(nextUrls)}
+          targetDir={targetDir}
+          manifest={manifest}
+          existingMediaPaths={allLiveMediaPaths}
+          localImageDataUrls={localImageDataUrls}
+          previewOrigin={previewOrigin}
+          onUploadImage={onUploadImage}
+          onBrowse={onOpenMultiImagePicker}
+          onPreviewImage={(publicUrl) =>
+            setLightboxAsset(publicUrlToRepoPath(publicUrl))
+          }
+        />
       );
     }
     if (field.type === "string-array") {
@@ -646,7 +671,11 @@ export function SidebarDrawer({
         const fm: Record<string, any> = {};
         for (const f of col.fields ?? []) {
           if (f.name && f.name !== "body") {
-            fm[f.name] = f.name === col.titleField ? titlePrompt : "";
+            if (f.name === col.titleField) fm[f.name] = titlePrompt;
+            else if (f.type === "image-list" || f.type === "string-array")
+              fm[f.name] = [];
+            else if (f.type === "boolean") fm[f.name] = false;
+            else fm[f.name] = "";
           }
         }
         onUpdateFile(
@@ -662,6 +691,8 @@ export function SidebarDrawer({
           if (!f.name) continue;
           if (f.name === col.titleField) obj[f.name] = titlePrompt;
           else if (f.type === "string-array") obj[f.name] = [""];
+          else if (f.type === "image-list") obj[f.name] = [];
+          else if (f.type === "boolean") obj[f.name] = false;
           else obj[f.name] = "";
         }
         onUpdateFile(fullPath, `${JSON.stringify(obj, null, 2)}\n`);
@@ -782,6 +813,12 @@ export function SidebarDrawer({
       items = [];
     }
 
+    const isDateSorted =
+      col.titleField === "date" &&
+      (col.fields ?? []).some((f) => f.name === "date" && f.type === "date");
+    const isSortable = !isDateSorted;
+    const itemIds = items.map((_, idx) => `${filePath}#${idx}`);
+
     function saveArray(nextItems: any[], autoSortByDate = false) {
       const finalItems = autoSortByDate
         ? [...nextItems].sort((a, b) =>
@@ -791,87 +828,162 @@ export function SidebarDrawer({
       onUpdateFile(filePath, stringifyJsonPreservingStyle(finalItems, raw));
     }
 
+    function handleDragEnd(event: DragEndEvent) {
+      const { active, over } = event;
+      if (!over || active.id === over.id) return;
+
+      const oldIdx = itemIds.indexOf(String(active.id));
+      const newIdx = itemIds.indexOf(String(over.id));
+      if (oldIdx === -1 || newIdx === -1) return;
+
+      const reordered = arrayMove(items, oldIdx, newIdx);
+      saveArray(reordered, false);
+
+      if (expandedFile === `${filePath}#${oldIdx}`) {
+        setExpandedFile(`${filePath}#${newIdx}`);
+      } else if (expandedFile.startsWith(`${filePath}#`)) {
+        const expIdx = Number(expandedFile.slice(filePath.length + 1));
+        if (!Number.isNaN(expIdx)) {
+          if (oldIdx < expIdx && expIdx <= newIdx) {
+            setExpandedFile(`${filePath}#${expIdx - 1}`);
+          } else if (newIdx <= expIdx && expIdx < oldIdx) {
+            setExpandedFile(`${filePath}#${expIdx + 1}`);
+          }
+        }
+      }
+    }
+
+    function handleAddItem() {
+      const blank: Record<string, any> = {};
+      for (const f of col.fields ?? []) {
+        if (!f.name) continue;
+        if (f.type === "boolean") {
+          if (f.name === "school") blank[f.name] = true;
+        } else if (f.type === "string-array" || f.type === "image-list") {
+          blank[f.name] = [];
+        } else if (f.type === "select" && f.options?.length) {
+          blank[f.name] = f.options[0];
+        } else if (f.required) {
+          blank[f.name] = "";
+        }
+      }
+      if (isDateSorted) {
+        saveArray([blank, ...items], false);
+        setExpandedFile(`${filePath}#0`);
+      } else {
+        const nextIdx = items.length;
+        saveArray([...items, blank], false);
+        setExpandedFile(`${filePath}#${nextIdx}`);
+      }
+    }
+
     return (
       <div className="stack-sm">
         <div className="list-row">
-          <span className="muted small">{items.length} dates</span>
+          <span className="muted small">
+            {items.length} {isDateSorted ? "dates" : "items"}
+          </span>
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => {
-              const blank: Record<string, any> = {};
-              for (const f of col.fields ?? []) {
-                if (!f.name) continue;
-                if (f.type === "boolean") {
-                  if (f.name === "school") blank[f.name] = true;
-                } else if (f.required) {
-                  blank[f.name] = "";
-                }
-              }
-              saveArray([blank, ...items], false);
-            }}
+            onClick={handleAddItem}
           >
             <RiAddLine />
-            Add Date
+            {isDateSorted
+              ? "Add Date"
+              : `Add ${col.label.replace(/s$/, "")}`}
           </button>
         </div>
 
-        {items.map((item, idx) => {
-          const rowKey = `${filePath}#${idx}`;
-          const isHighlighted = focusedItemKey === rowKey;
-          return (
-            <div
-              key={idx}
-              data-sidebar-item={rowKey}
-              className={`compact-row-card${isHighlighted ? " highlighted" : ""}`}
-            >
-              <div className="field-grid-2">
-                {(col.fields ?? []).map((f) => {
-                  const fname = f.name!;
-                  return (
-                    <label
-                      key={fname}
-                      className={
-                        f.type === "boolean" ? "checkbox-row" : "field"
-                      }
-                    >
-                      <span className="field-label">{f.label}</span>
-                      {renderFieldInput(f, item[fname], (nextVal) => {
-                        const next = [...items];
-                        const updatedRow = { ...next[idx] };
-                        const othersUseExplicitDefault = items.some(
-                          (other, j) => j !== idx && other[fname] === nextVal,
-                        );
-                        if (
-                          !f.required &&
-                          (nextVal === "" || nextVal === false) &&
-                          !othersUseExplicitDefault
-                        ) {
-                          delete updatedRow[fname];
-                        } else {
-                          updatedRow[fname] = nextVal;
-                        }
-                        next[idx] = updatedRow;
-                        saveArray(next, fname === "date" && Boolean(nextVal));
-                      })}
-                    </label>
-                  );
-                })}
-              </div>
-              <div className="list-row" style={{ padding: "4px 0 0" }}>
-                <span className="muted tiny">#{idx + 1}</span>
-                <button
-                  type="button"
-                  className="btn btn-danger btn-xs"
-                  onClick={() => saveArray(items.filter((_, j) => j !== idx))}
-                >
-                  <RiDeleteBinLine />
-                  Remove
-                </button>
-              </div>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragEnd={handleDragEnd}
+        >
+          <SortableContext
+            items={itemIds}
+            strategy={verticalListSortingStrategy}
+          >
+            <div className="stack-sm">
+              {items.map((item, idx) => {
+                const rowKey = `${filePath}#${idx}`;
+                const isOpenItem = expandedFile === rowKey;
+                const isHighlighted = focusedItemKey === rowKey;
+                const rawTitle =
+                  (col.titleField && item?.[col.titleField]) || "";
+                const title = String(rawTitle || `Item #${idx + 1}`);
+
+                return (
+                  <SortableAccordionItem
+                    key={rowKey}
+                    id={rowKey}
+                    index={idx}
+                    title={title}
+                    isOpen={isOpenItem}
+                    sortable={isSortable}
+                    highlighted={isHighlighted}
+                    onToggle={() => setExpandedFile(isOpenItem ? "" : rowKey)}
+                  >
+                    {(col.fields ?? []).map((f) => {
+                      const fname = f.name!;
+                      const isBoolean = f.type === "boolean";
+                      const Wrapper = isBoolean ? "label" : "div";
+                      return (
+                        <Wrapper
+                          key={fname}
+                          className={isBoolean ? "checkbox-row" : "field"}
+                        >
+                          <span className="field-label">{f.label}</span>
+                          {renderFieldInput(f, item[fname], (nextVal) => {
+                            const next = [...items];
+                            const updatedRow = { ...next[idx] };
+                            const othersUseExplicitDefault = items.some(
+                              (other, j) =>
+                                j !== idx && other[fname] === nextVal,
+                            );
+                            if (
+                              !f.required &&
+                              (nextVal === "" || nextVal === false) &&
+                              !othersUseExplicitDefault
+                            ) {
+                              delete updatedRow[fname];
+                            } else {
+                              updatedRow[fname] = nextVal;
+                            }
+                            next[idx] = updatedRow;
+                            saveArray(
+                              next,
+                              isDateSorted &&
+                                fname === "date" &&
+                                Boolean(nextVal),
+                            );
+                          })}
+                        </Wrapper>
+                      );
+                    })}
+                    <div className="field-row" style={{ marginTop: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-xs"
+                        onClick={() => {
+                          if (confirm(`Delete "${title}"?`)) {
+                            saveArray(items.filter((_, j) => j !== idx));
+                            if (expandedFile === rowKey) {
+                              setExpandedFile("");
+                            }
+                          }
+                        }}
+                      >
+                        <RiDeleteBinLine />
+                        Delete Item
+                      </button>
+                    </div>
+                  </SortableAccordionItem>
+                );
+              })}
             </div>
-          );
-        })}
+          </SortableContext>
+        </DndContext>
       </div>
     );
   }
@@ -997,31 +1109,14 @@ export function SidebarDrawer({
     return refs;
   }, [selectedAsset, workingFiles]);
 
-  if (!isOpen) {
-    return (
-      <button
-        type="button"
-        className="collapsed-panel-rail collapsed-panel-rail--left"
-        onClick={onToggleOpen}
-        title="Expand Site Panel"
-        aria-label="Expand Site Panel"
-      >
-        <span className="collapsed-rail-icon">
-          <RiArrowRightDoubleLine />
-        </span>
-        <span className="collapsed-rail-label">Site Panel</span>
-      </button>
-    );
-  }
-
   return (
-    <aside className="left-drawer" style={{ width }}>
+    <>
       <div className="panel-header">
         <strong>Site Panel</strong>
         <button
           type="button"
           className="btn btn-ghost btn-xs icon-btn"
-          onClick={onToggleOpen}
+          onClick={onCollapse}
           title="Collapse Site Panel"
           aria-label="Collapse Site Panel"
         >
@@ -1033,12 +1128,14 @@ export function SidebarDrawer({
         <button
           className={activeTab === "settings" ? "active" : ""}
           onClick={() => onTabChange("settings")}
+          data-tutorial="site-settings-tab"
         >
           Settings
         </button>
         <button
           className={activeTab === "collections" ? "active" : ""}
           onClick={() => onTabChange("collections")}
+          data-tutorial="site-lists-tab"
         >
           Lists
         </button>
@@ -1083,13 +1180,15 @@ export function SidebarDrawer({
                     {group.fields.map((field) => {
                       const editKey = `${manifest.globals!.file}#${field.path}`;
                       const curVal = readValueByEditKey(workingFiles, editKey);
+                      const isBoolean = field.type === "boolean";
+                      const Wrapper = isBoolean ? "label" : "div";
                       return (
-                        <label key={editKey} className="field">
+                        <Wrapper key={editKey} className="field">
                           <span className="field-label">{field.label}</span>
                           {renderFieldInput(field, curVal, (nextVal) =>
                             onEditKey(editKey, nextVal),
                           )}
-                        </label>
+                        </Wrapper>
                       );
                     })}
                   </div>
@@ -1479,6 +1578,6 @@ export function SidebarDrawer({
           </div>
         </div>
       )}
-    </aside>
+    </>
   );
 }
